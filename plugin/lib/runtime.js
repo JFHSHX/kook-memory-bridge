@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { MentalModelScheduler } from '../../standalone/scheduler-core.mjs';
+import { MentalModelScheduler } from './scheduler-core.mjs';
 
 const runtimes = new Map();
 
