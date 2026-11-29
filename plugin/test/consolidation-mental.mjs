@@ -42,7 +42,13 @@ assert.equal(cappedEvidence.model.payload.basedOn.length, 5);
 assert.ok(cappedEvidence.model.payload.history.length <= 2);
 assert.ok(cappedEvidence.model.payload.history[0].text.length <= 40);
 assert.equal(isMentalModelStale(model, facts), false);
-console.log('✓ mental model watermark/stale/失败保旧文');
+const ownArtifacts = [
+  { ...model, kind: 'mental_model', ts: 9000 },
+  { ...model, kind: 'document', documentId: mentalModelDocumentId(model.modelId), ts: 9001 },
+];
+assert.equal(isMentalModelStale(model, ownArtifacts), false, '画像自身及分块不得反向触发 stale');
+assert.equal(isMentalModelStale(model, [...ownArtifacts, { ...facts[1], kind: 'memory', ts: 9002 }]), true, '更新的原始记忆仍应触发 stale');
+console.log('✓ mental model watermark/stale/失败保旧文，自身写入不循环');
 
 const before = model.text;
 const delta = applyMentalModelDelta(before, [{ action: 'replace', id: 'summary', text: '用户当前偏好 Vue 与 Vite\n' }]);

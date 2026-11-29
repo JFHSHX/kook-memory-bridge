@@ -35,7 +35,8 @@ export function createMentalModel({ bank = 'default', modelId, name, sourceQuery
 export function isMentalModelStale(model, memories) {
   const basedScope = new Set(model.scope || model.tags || []);
   const lastSeen = Number(model.payload?.lastMemorySeenAt || 0);
-  return memories.some(m => m.bank === model.bank
+  return memories.some(m => (m.kind || 'memory') === 'memory'
+    && m.bank === model.bank
     && (basedScope.size === 0 || (m.tags || []).some(t => basedScope.has(t)))
     && (m.ts || 0) > lastSeen);
 }

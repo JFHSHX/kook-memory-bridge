@@ -7,11 +7,15 @@ import { normalizeUnit } from '../lib/units.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kook-pages-'));
 const model = { ...normalizeUnit({ kind: 'mental_model', modelId: 'prefs', bank: 'default', sourceQuery: '用户偏好', text: '（尚未生成）', tags: ['#mental-model'] }), id: 'mm1', msgId: 'mm1', payload: { name: '偏好画像', sourceQuery: '用户偏好', lastRefreshedAt: null, lastMemorySeenAt: 0 } };
-fs.writeFileSync(path.join(dir, 'index.jsonl'), JSON.stringify(model) + '\n');
+const fact = { ...normalizeUnit({ kind: 'memory', bank: 'default', text: '用户偏好 Vue', tags: ['#mental-model'] }), id: 'f1', msgId: 'f1', ts: 1 };
+const save = () => fs.writeFileSync(path.join(dir, 'index.jsonl'), JSON.stringify(model) + '\n' + JSON.stringify(fact) + '\n');
+save();
 let refreshes = 0;
-const pages = new KnowledgePages({ dir, autoRefresh: true, intervalMs: 10, refreshModel: async () => { refreshes++; model.text = '偏好 Vue'; model.payload.lastRefreshedAt = new Date().toISOString(); model.payload.lastMemorySeenAt = 1; fs.writeFileSync(path.join(dir, 'index.jsonl'), JSON.stringify(model) + '\n'); } });
+const pages = new KnowledgePages({ dir, autoRefresh: true, intervalMs: 10, refreshModel: async () => { refreshes++; model.text = '偏好 Vue'; model.payload.lastRefreshedAt = new Date().toISOString(); model.payload.lastMemorySeenAt = fact.ts; save(); } });
 await pages.refresh('default');
 assert.equal(refreshes, 1);
+await pages.refresh('default');
+assert.equal(refreshes, 1, '画像自身写入不得让页面服务重复刷新');
 const content = await pages.read('default', 'prefs');
 assert.ok(content.includes('偏好 Vue'));
 assert.ok(content.includes('sourceQuery'));
