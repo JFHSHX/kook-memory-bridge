@@ -18,6 +18,8 @@ export class KnowledgePages {
     this.autoRefresh = autoRefresh;
     this.timer = null;
     this.busy = false;
+    this.lastError = null;
+    this.lastSuccessAt = null;
   }
 
   models(bank) { return groupMentalModels(readMemory(this.dir).filter(row => row.bank === bank && row.kind === 'mental_model')); }
@@ -78,20 +80,33 @@ export class KnowledgePages {
         }
       }
       const synced = await this.sync(bank);
-      return { ok: true, busy: false, refreshed, written: synced.written, models: synced.models };
+      const result = { ok: true, busy: false, refreshed, written: synced.written, models: synced.models };
+      this.lastError = null;
+      this.lastSuccessAt = new Date().toISOString();
+      return result;
+    } catch (error) {
+      this.lastError = String(error?.message || error).slice(0, 500);
+      throw error;
     } finally { this.busy = false; }
   }
 
   async start() {
     if (this.timer) return this.status();
-    await this.refresh();
+    // 先建立周期，再执行首次刷新：单次 LLM/网络失败不能永久关闭自动刷新。
     this.timer = setInterval(() => this.refresh().catch(() => {}), this.intervalMs);
+    try { await this.refresh(); } catch {}
     return this.status();
   }
 
   stop() { if (this.timer) clearInterval(this.timer); this.timer = null; return this.status(); }
 
-  status() { return { ok: true, running: Boolean(this.timer), intervalMs: this.intervalMs, autoRefresh: this.autoRefresh, root: this.root }; }
+  status() {
+    return {
+      ok: true, running: Boolean(this.timer), intervalMs: this.intervalMs,
+      autoRefresh: this.autoRefresh, root: this.root,
+      lastError: this.lastError, lastSuccessAt: this.lastSuccessAt,
+    };
+  }
 }
 
 const services = new Map();

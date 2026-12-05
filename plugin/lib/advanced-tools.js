@@ -207,7 +207,7 @@ export function createAdvancedTools(cfg, dir) {
       ? (v.action === 'list' ? `mental models: ${v.models.map(m => `${m.modelId}${m.stale ? '(stale)' : ''}`).join(', ') || '(空)'}`
         : `${v.action} ${v.modelId || ''}${v.refreshed === false ? '：无需刷新' : ''}\n${v.content || ''}`)
       : `失败: ${v.error || ''}`)),
-    timeoutMs: 180000,
+    timeoutMs: 300000,
     isConcurrencySafe: false,
     execute: async (args = {}) => {
       await ensureCache();
@@ -238,6 +238,8 @@ export function createAdvancedTools(cfg, dir) {
       if (!args.force && !isMentalModelStale(model, rows)) return { ok: true, action, modelId: model.modelId, refreshed: false, content: model.text };
       const client = createLLMClient(cfg);
       if (!client.enabled) throw new Error('refresh 需要 LLM；list/get 可直接读取现有模型，未配置时不伪造刷新');
+      const configuredTimeout = Number(cfg.mentalModelTimeoutMs);
+      const mentalModelTimeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 120000;
       const search = await searchKookMemory(cfg, dir, { query: model.payload?.sourceQuery || model.question, bank, limit: 20, maxTokens: 10000 });
       const sourceMemories = search.results.map(x => x.entry);
       const scope = new Set(model.scope || []);
@@ -249,9 +251,9 @@ export function createAdvancedTools(cfg, dir) {
           question: model.payload?.sourceQuery || model.question,
           mentalModels: [], observations: [], memories: sourceMemories,
           directives: [], bankConfig: resolveBankConfig(rows, bank), toolTrace: ['recall'],
-        }), { maxTokens: 5000 });
+        }), { maxTokens: 5000, timeoutMs: mentalModelTimeoutMs });
       } else {
-        const raw = await client.completeJson(buildMentalModelDeltaPrompt({ model, newMemories: sourceMemories }), { maxTokens: 4000 });
+        const raw = await client.completeJson(buildMentalModelDeltaPrompt({ model, newMemories: sourceMemories }), { maxTokens: 4000, timeoutMs: mentalModelTimeoutMs });
         content = applyMentalModelDelta(model.text, raw.operations || []);
       }
       const refreshed = refreshMentalModel(model, { content, sourceMemories, now: Date.now(), trigger: args.full ? 'full' : 'delta' });

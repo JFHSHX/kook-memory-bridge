@@ -26,3 +26,27 @@ assert.equal(running.running, true);
 assert.equal(pages.stop().running, false);
 fs.rmSync(dir, { recursive: true, force: true });
 console.log('✓ 后台刷新可启动与停止');
+
+const resilientDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kook-pages-retry-'));
+const retryModel = { ...model, payload: { ...model.payload, lastRefreshedAt: null, lastMemorySeenAt: 0 } };
+const saveRetry = () => fs.writeFileSync(path.join(resilientDir, 'index.jsonl'), JSON.stringify(retryModel) + '\n' + JSON.stringify(fact) + '\n');
+saveRetry();
+let attempts = 0;
+const resilient = new KnowledgePages({ dir: resilientDir, autoRefresh: true, intervalMs: 5, refreshModel: async () => {
+  attempts++;
+  if (attempts === 1) throw new Error('首次 LLM 超时');
+  retryModel.text = '重试后恢复';
+  retryModel.payload.lastRefreshedAt = new Date().toISOString();
+  retryModel.payload.lastMemorySeenAt = fact.ts;
+  saveRetry();
+} });
+const recovered = await resilient.start();
+assert.equal(recovered.running, true, '首次刷新失败也必须保留后台计时器');
+assert.match(recovered.lastError, /首次 LLM 超时/);
+for (let i = 0; i < 20 && attempts < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
+assert.ok(attempts >= 2, '后续周期应自动重试');
+assert.equal(resilient.status().lastError, null);
+assert.ok((await resilient.read('default', 'prefs')).includes('重试后恢复'));
+resilient.stop();
+fs.rmSync(resilientDir, { recursive: true, force: true });
+console.log('✓ 首次刷新失败不停止服务，下一周期自动恢复并清除错误状态');

@@ -56,7 +56,7 @@ node cli.js status
 - `embeddingProvider=local`：离线 lexical-hash，**不是神经语义模型**
 - `embeddingProvider=openai-compatible`：另配 `embeddingBaseURL/embeddingModel/embeddingApiKeyEnv`；NVIDIA 非对称模型（如 `nvidia/nemotron-3.5-embed-8b`）再设 `embeddingQueryInputType=query`、`embeddingDocumentInputType=passage`
 - `rerankerProvider=tei|openai-compatible`：另配 `rerankerBaseURL/rerankerModel/rerankerApiKeyEnv`
-- 推理模型可设 `llmDisableThinking=true` 关闭 `chat_template_kwargs.enable_thinking`；慢速 embedding 可设 `embeddingTimeoutMs`（默认 30000）
+- 推理模型可设 `llmDisableThinking=true` 关闭 `chat_template_kwargs.enable_thinking`；慢速 embedding 可设 `embeddingTimeoutMs`（默认 30000）；Mental Model 单次请求可设 `mentalModelTimeoutMs`（默认 120000）
 - 未配置 LLM 时，reflect 返回分层证据，consolidation 只做 append-only/精确强化
 - 多频道路由（可选）：在 config.json 配置 `channels`，把不同内容路由到不同频道；不配置则全部走主频道
 

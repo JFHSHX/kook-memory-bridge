@@ -96,7 +96,7 @@ node standalone/index.mjs --once full
 node standalone/index.mjs --daemon
 ```
 
-Reasoning models can set `llmDisableThinking=true` to send `chat_template_kwargs.enable_thinking=false`. See [standalone/README.md](standalone/README.md).
+Reasoning models can set `llmDisableThinking=true` to send `chat_template_kwargs.enable_thinking=false`. Mental Model requests accept `mentalModelTimeoutMs` (default 120000). See [standalone/README.md](standalone/README.md).
 
 ## CLI and MCP
 
