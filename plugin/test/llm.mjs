@@ -59,7 +59,10 @@ assert.ok(prompt[0].content.includes('2–5'));
 assert.ok(prompt[0].content.includes('verbose'));
 assert.equal(parseExtractedFacts({ facts: [{ text: '' }, { fact: '有效事实' }] }, { documentId: 'doc-filter' }).length, 1);
 assert.equal(parseExtractedFacts({ facts: [{ text: '' }] }, { documentId: 'doc-empty' }).length, 0);
-console.log('✓ 叙事事实抽取保留时间/实体/文档/factType，空事实项安全跳过');
+const documentLink = parseExtractedFacts({ facts: [{ text: '文档内事实', links: [{ target: 'doc-1:0', type: 'documentId:0' }] }] }, { documentId: 'doc-1' });
+assert.equal(documentLink[0].links[0].type, 'caused_by');
+assert.equal(documentLink[0].links[0].target, 'doc-1:0');
+console.log('✓ 叙事事实抽取保留时间/实体/文档/factType，空事实项与文档链接兼容');
 
 const obsPrompt = buildObservationReconcilePrompt({ observations: [], facts });
 assert.ok(obsPrompt[0].content.includes('raw facts 永不修改'));

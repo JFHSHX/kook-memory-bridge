@@ -110,6 +110,15 @@ export function parseExtractedFacts(raw, { bank = 'default', documentId, chunkId
   return list.filter(fact => String(fact?.text || fact?.fact || '').trim()).map((fact, index) => {
     const factType = forcedFactType || fact.factType || fact.fact_type || 'world';
     const autoTag = factType === 'experience' ? '#exp' : factType === 'observation' ? '#observation' : factType === 'opinion' ? '#opinion' : '#fact';
+    const links = (Array.isArray(fact.links) ? fact.links : []).map(link => {
+      if (!link || typeof link !== 'object') return link;
+      // 模型可能把文档内事实引用误放到 type（例如 documentId:0）。
+      // 纠正为合法因果边；新事实的 msgId 在落库后解析。
+      if (/^documentId:\d+$/i.test(String(link.type || link.link_type || ''))) {
+        return { ...link, type: 'caused_by' };
+      }
+      return link;
+    });
     return normalizeUnit({
       bank, documentId, chunkId, context,
       text: fact.text || fact.fact,
@@ -119,7 +128,7 @@ export function parseExtractedFacts(raw, { bank = 'default', documentId, chunkId
       occurredEnd: fact.occurredEnd || fact.occurred_end || null,
       mentionedAt,
       entities: fact.entities || [],
-      links: fact.links || [],
+      links,
       confidence: fact.confidence ?? (factType === 'opinion' ? 0.5 : 1),
       metadata: { ...metadata, extractionIndex: index },
     });
