@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { extractJson, createLLMClient, buildFactExtractionPrompt, parseExtractedFacts, buildObservationReconcilePrompt, parseObservationDecisions, buildMentalModelDeltaPrompt, buildReflectPrompt, validateCitations, reflect } from '../lib/llm.js';
+import { extractJson, createLLMClient, buildFactExtractionPrompt, parseExtractedFacts, buildObservationReconcilePrompt, parseObservationDecisions, completeObservationDecisions, buildMentalModelDeltaPrompt, buildReflectPrompt, validateCitations, reflect } from '../lib/llm.js';
 
 assert.deepEqual(extractJson('前言```json\n{"facts":[]}\n```后缀'), { facts: [] });
 assert.deepEqual(extractJson('{"x":[1,2,],}'), { x: [1, 2] });
@@ -69,10 +69,25 @@ console.log('✓ 叙事事实抽取保留时间/实体/文档/factType，空事�
 
 const obsPrompt = buildObservationReconcilePrompt({ observations: [], facts });
 assert.ok(obsPrompt[0].content.includes('raw facts 永不修改'));
+assert.ok(obsPrompt[0].content.includes('每个输入 fact id 至少出现在一条 decision'));
+assert.ok(obsPrompt[0].content.includes('只有 facts 为空才允许 decisions=[]'));
+assert.throws(() => parseObservationDecisions({ decisions: [] }, [{ id: 'f1' }]), /缺少 decisions/);
+assert.deepEqual(parseObservationDecisions({ decisions: [] }, []), []);
 const decisions = parseObservationDecisions({ decisions: [{ action: 'update', effect: 'repeats', sourceMemoryIds: ['f1'] }] }, [{ id: 'f1' }]);
 assert.equal(decisions[0].sourceMemoryIds[0], 'f1');
 assert.throws(() => parseObservationDecisions({ decisions: [{ action: 'create', text: '伪造', sourceMemoryIds: ['x'] }] }, [{ id: 'f1' }]), /未输入/);
-console.log('✓ observation prompt 与证据 id 校验');
+assert.throws(() => parseObservationDecisions({ decisions: [{ action: 'create', text: '遗漏', sourceMemoryIds: ['f1'] }] }, [{ id: 'f1' }, { id: 'f2' }]), /遗漏 fact id/);
+assert.throws(() => parseObservationDecisions({ decisions: [{ action: 'update', observationId: 'fake', sourceMemoryIds: ['f1'] }] }, [{ id: 'f1' }], [{ id: 'observation-1' }]), /observation id/);
+let reconcileCalls = 0;
+const corrected = await completeObservationDecisions({ completeJson: async messages => {
+  reconcileCalls++;
+  if (reconcileCalls === 1) return { decisions: [{ action: 'create', text: '坏证据', sourceMemoryIds: ['fake'] }] };
+  assert.ok(messages.at(-1).content.includes('未输入的 fact id'));
+  return { decisions: [{ action: 'create', text: '有效观察', sourceMemoryIds: ['f1'] }] };
+} }, { observations: [], facts: [{ id: 'f1' }] });
+assert.equal(reconcileCalls, 2);
+assert.equal(corrected[0].text, '有效观察');
+console.log('✓ observation prompt、证据覆盖/id 校验与有界纠正重试');
 
 const mmPrompt = buildMentalModelDeltaPrompt({ model: { text: '旧文', payload: { sourceQuery: '偏好' }, question: '偏好' }, newMemories: [] });
 assert.ok(mmPrompt[0].content.includes('未触及块必须逐字保留'));

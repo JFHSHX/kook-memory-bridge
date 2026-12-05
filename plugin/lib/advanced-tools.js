@@ -4,8 +4,8 @@ import {
 import { resolveBankConfig, activeDirectives, makeDirectiveUnit } from './banks.js';
 import { searchKookMemory } from './search.js';
 import {
-  createLLMClient, reflect as reflectWithLLM, parseObservationDecisions,
-  buildObservationReconcilePrompt, buildMentalModelDeltaPrompt, buildReflectPrompt,
+  createLLMClient, reflect as reflectWithLLM, completeObservationDecisions,
+  buildMentalModelDeltaPrompt, buildReflectPrompt,
 } from './llm.js';
 import { reconcileObservation, scopeVariants, scopeKey, observationsAreStale } from './consolidation.js';
 import {
@@ -89,7 +89,7 @@ export function createAdvancedTools(cfg, dir) {
       additionalProperties: false,
     },
     output: output((_a, v) => text(`观察整合（${v.mode}）：创建 ${v.created}，更新 ${v.updated}，删除 ${v.deleted}，跳过 ${v.skipped}${v.note ? `\n${v.note}` : ''}`)),
-    timeoutMs: 180000,
+    timeoutMs: 300000,
     isConcurrencySafe: false,
     execute: async (args = {}) => {
       await ensureCache();
@@ -140,15 +140,14 @@ export function createAdvancedTools(cfg, dir) {
       for (const group of groups.values()) {
         const existing = observations.filter(o => scopeKey(o.scope || o.tags) === scopeKey(group.scope));
         const groupFacts = group.facts.slice(-50);
-        const raw = await client.completeJson(buildObservationReconcilePrompt({
+        const decisions = await completeObservationDecisions(client, {
           observations: existing.map(o => ({ id: idOf(o), text: o.text, sourceMemoryIds: o.sourceMemoryIds, scope: o.scope })),
           facts: groupFacts.map(f => ({ id: idOf(f), text: f.text, occurredStart: f.occurredStart, occurredEnd: f.occurredEnd, mentionedAt: f.mentionedAt })),
           mission: resolveBankConfig(rows, bank).observationsMission,
-        }), { maxTokens: 4000 });
-        const decisions = parseObservationDecisions(raw, groupFacts);
+        }, { maxTokens: 4000 });
         for (const decision of decisions) {
           const target = existing.find(o => idOf(o) === String(decision.observationId || decision.id));
-          await apply(decision, groupFacts, target || null);
+          await apply({ ...decision, scope: group.scope }, groupFacts, target || null);
         }
       }
       return { ok: true, mode: 'llm-reconcile', ...counts, note: '' };

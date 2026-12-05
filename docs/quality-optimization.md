@@ -35,13 +35,14 @@
 
 验收：只抑制同文档精确重试，任何语义不确定的候选都保留给 consolidation，不自动猜测冲突。
 
-### Q3：按需自动 consolidation（代码与测试已完成，默认关闭）
+### Q3：按需自动 consolidation（已完成，默认关闭）
 
 - [x] 手动 retain 与自动抓取均只在实际写入新记忆后累计待处理数。
 - [x] 支持 `autoConsolidateThreshold`、最小运行间隔、失败退避和持久化状态。
 - [x] 复用现有 `kook_consolidate.execute`；不自动 full/factIds，raw facts 只读。
 - [x] 每个 dataDir 单飞，锁含 PID/owner token/心跳，支持死锁原子接管、失败释放和损坏状态恢复。
 - [x] 提供 pending、lastSuccessAt、lastError、nextRetryAt 等可观测状态。
+- [x] observation 对账校验全部输入 fact 的覆盖、fact/observation 证据 id 和 scope；模型空答或伪造 id 时反馈校验错误并最多纠正一次，不放宽证据约束。
 
 验收：低于阈值不调用 LLM；达到阈值只运行一次；并发通知不重入；失败后保留待处理数并可恢复。生产 wiring 测试已验证两条 retain 触发一次真实 `kook_consolidate`。
 
@@ -50,11 +51,13 @@
 - [x] 定向测试、插件全量测试和新增生产 wiring/锁回归。
 - [x] 更新 README、handoff 与本清单状态。
 - [x] 根仓库测试与 `git diff --check`。
-- [ ] 部署后验证低价值轮次被跳过、有效记忆仍写入、自动整合状态可观测。
+- [x] 真实 KOOK 自动整合验证：前两次模型分别返回空 decisions、伪造 fact id，均拒绝写入并保留 `pending=2`；有界纠正后第三次成功，`pending=0`、`deleted=0`、`updated=0`，raw facts 未改动。
+- [x] 本次真实运行同时处理既有未覆盖事实，创建 27 条 observations、跳过 12 条；两条新进展原始事实仍保留。
+- [ ] DSH 重启后验证低价值轮次被跳过、有效记忆仍写入，以及 runtime 内自动整合状态可观测。
 
 ## 配置与启用边界
 
-- `autoConsolidate` 默认 `false`，避免升级后未经确认自动调用 LLM；真实环境启用时需显式设为 `true` 并重启。
+- `autoConsolidate` 默认 `false`，避免升级后未经确认自动调用 LLM；真实环境已显式设为 `true`、阈值 10，重启后随 runtime 生效。
 - 默认阈值 10、最小间隔 6 小时、初始退避 60 秒、最大退避 1 小时。
 - 自动整合失败不影响 retain/recall，pending 不丢失；状态随 KOOK runtime 启停。
 

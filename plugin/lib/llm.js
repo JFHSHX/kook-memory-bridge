@@ -154,16 +154,54 @@ export function buildObservationReconcilePrompt({ observations = [], facts = [],
       '你在整合长期观察。只输出 JSON：{"decisions":[{"action":"create|update|delete|skip","effect":"unrelated|repeats|changes|ends|adds","observationId":"...","text":"...","sourceMemoryIds":["..."],"scope":["#tag"]}]}',
       'repeats 只增加证据；changes/ends 必须保留“此前/现在”的历史，不抹掉旧理解；raw facts 永不修改。',
       'proofCount 由系统按去重 source ids 计算。只能引用输入实际给出的 fact 和 observation id。scope 不得跨组。',
+      '输入 facts 是尚未被现有 observations 覆盖的新事实；有长期价值时必须 create，无长期价值时也必须用 skip 明确处理。',
+      '每个输入 fact id 至少出现在一条 decision 的 sourceMemoryIds 中；没有现有 observation 不等于无需 create。只有 facts 为空才允许 decisions=[]。',
       `整合使命：${mission || '长期稳定、可证据回溯的观察'}`,
     ].join('\n') },
     { role: 'user', content: JSON.stringify({ observations, facts }) },
   ];
 }
 
-export function parseObservationDecisions(raw, facts) {
+export function parseObservationDecisions(raw, facts, observations = null) {
   const list = raw?.decisions || (raw?.decision ? [raw.decision] : raw?.action ? [raw] : []);
-  if (!Array.isArray(list) || !list.length) throw new Error('观察对账结果缺少 decisions');
-  return list.map(decision => validateObservationDecision(decision, facts));
+  if (!Array.isArray(list) || (!list.length && facts.length)) throw new Error('观察对账结果缺少 decisions');
+  const decisions = list.map(decision => validateObservationDecision(decision, facts));
+  if (Array.isArray(observations)) {
+    const allowed = new Set(observations.map(o => String(o.id || o.msgId)));
+    for (const decision of decisions) {
+      if (!['update', 'delete', 'reinforce', 'refine'].includes(decision.action)) continue;
+      const target = String(decision.observationId || decision.id || '');
+      if (!allowed.has(target)) throw new Error('观察对账引用了未输入的 observation id: ' + target);
+    }
+  }
+  const covered = new Set(decisions.flatMap(decision => decision.sourceMemoryIds));
+  const missing = facts.map(f => String(f.id || f.msgId)).filter(id => !covered.has(id));
+  if (missing.length) throw new Error('观察对账遗漏 fact id: ' + missing.join(', '));
+  return decisions;
+}
+
+/** 模型偶尔空答或伪造 id 时，把校验错误反馈给它做一次有界纠正；绝不放宽证据校验。 */
+export async function completeObservationDecisions(client, args, { maxTokens = 4000, attempts = 2 } = {}) {
+  const prompt = buildObservationReconcilePrompt(args);
+  let messages = prompt;
+  let lastError;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const raw = await client.completeJson(messages, { maxTokens });
+    try { return parseObservationDecisions(raw, args.facts, args.observations); }
+    catch (error) {
+      lastError = error;
+      messages = [...prompt,
+        { role: 'assistant', content: JSON.stringify(raw) },
+        { role: 'user', content: [
+          '上次 JSON 未通过校验：' + error.message,
+          '重新输出完整 JSON，不要解释。只能使用下列输入 id，并逐项覆盖所有 facts。',
+          'fact ids: ' + args.facts.map(f => String(f.id || f.msgId)).join(', '),
+          'observation ids: ' + (args.observations || []).map(o => String(o.id || o.msgId)).join(', '),
+        ].join('\n') },
+      ];
+    }
+  }
+  throw lastError;
 }
 
 export function buildMentalModelDeltaPrompt({ model, newMemories = [] }) {
