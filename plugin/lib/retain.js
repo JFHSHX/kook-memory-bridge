@@ -30,10 +30,16 @@ export async function enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding = f
     links.push({ target: entry.msgId, type: 'temporal', weight: Math.max(0.3, 1 - hours / 24) });
   }
   let embeddingFallback = '';
+  let embeddingSkipped = 0;
   if ((cfg.embeddingProvider || 'none') !== 'none' && candidates.length) {
     try {
       const provider = createEmbeddingProvider(cfg);
-      const vectors = await embedWithCache([...candidates, unit], provider, path.join(dir, 'vectors.json'));
+      let unitError;
+      const vectors = await embedWithCache([...candidates, unit], provider, path.join(dir, 'vectors.json'), {
+        skipContentSafety: true,
+        onSkip: ({ i, error }) => { if (i === candidates.length) unitError = error; else embeddingSkipped++; },
+      });
+      if (unitError) throw unitError;
       const query = vectors.at(-1);
       const semantic = candidates.map((entry, i) => ({ entry, score: cosineSimilarity(query, vectors[i]) }))
         .filter(x => x.score >= 0.7).sort((a, b) => b.score - a.score).slice(0, 5);
@@ -44,7 +50,7 @@ export async function enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding = f
       embeddingFallback = /HTTP 422|content safety/i.test(String(error?.message || error)) ? 'content-safety' : 'embedding-error';
     }
   }
-  return normalizeUnit({ ...unit, links, metadata: { ...unit.metadata, ...(embeddingFallback ? { embeddingFallback } : {}) } });
+  return normalizeUnit({ ...unit, links, metadata: { ...unit.metadata, ...(embeddingFallback ? { embeddingFallback } : {}), ...(embeddingSkipped ? { embeddingSkipped } : {}) } });
 }
 
 export async function persistNewUnit(cfg, dir, input, { enrich = true, bestEffortEmbedding = false } = {}) {

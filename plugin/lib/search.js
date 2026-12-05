@@ -14,13 +14,17 @@ export async function searchKookMemory(cfg, dir, args = {}) {
   let queryEmbedding;
   let embedding = 'disabled';
   let embeddingError = '';
+  let embeddingSkipped = 0;
   if (providerName !== 'none' && String(args.query || '').trim()) {
     try {
       const provider = createEmbeddingProvider(cfg);
-      const vectors = await embedWithCache(entries, provider, path.join(dir, 'vectors.json'));
+      const vectors = await embedWithCache(entries, provider, path.join(dir, 'vectors.json'), {
+        skipContentSafety: true, onSkip: () => { embeddingSkipped++; },
+      });
       entries = entries.map((entry, i) => ({ ...entry, embedding: vectors[i] }));
       queryEmbedding = await provider.encodeQuery(args.query);
       embedding = provider.kind;
+      if (embeddingSkipped) embeddingError = `${embeddingSkipped} 条记忆因内容审核未生成向量，已跳过`;
     } catch (error) {
       embeddingError = `embedding 失败，已回退关键词/RRF：${error?.message || error}`;
       embedding = 'disabled';

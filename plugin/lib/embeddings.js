@@ -124,7 +124,7 @@ export function writeVectorCache(file, cache) {
 export function vectorCacheKey(provider, entry) {
   return createHash('sha256').update(`${provider.kind}:${provider.model}:${embeddingInput(entry)}`).digest('hex');
 }
-export async function embedWithCache(entries, provider, file) {
+export async function embedWithCache(entries, provider, file, { skipContentSafety = false, onSkip } = {}) {
   const cache = readVectorCache(file);
   const output = new Array(entries.length);
   const missing = [];
@@ -133,14 +133,26 @@ export async function embedWithCache(entries, provider, file) {
     if (cache.entries[key]) output[i] = deserializeVector(cache.entries[key]);
     else missing.push({ i, key, entry: entries[i] });
   }
-  for (let i = 0; i < missing.length; i += 32) {
-    const batch = missing.slice(i, i + 32);
-    const vectors = await provider.encodeDocuments(batch.map(x => x.entry));
-    for (let j = 0; j < batch.length; j++) {
-      output[batch[j].i] = vectors[j];
-      cache.entries[batch[j].key] = serializeVector(vectors[j]);
+  async function embedBatch(batch) {
+    try {
+      const vectors = await provider.encodeDocuments(batch.map(x => x.entry));
+      for (let j = 0; j < batch.length; j++) {
+        output[batch[j].i] = vectors[j];
+        cache.entries[batch[j].key] = serializeVector(vectors[j]);
+      }
+    } catch (error) {
+      if (!skipContentSafety || !/content safety/i.test(String(error?.message || error))) throw error;
+      // 一条旧记忆被审核不应拖垮整批；递归拆分以保留其余可用向量。
+      if (batch.length > 1) {
+        const middle = Math.ceil(batch.length / 2);
+        await embedBatch(batch.slice(0, middle));
+        await embedBatch(batch.slice(middle));
+        return;
+      }
+      onSkip?.({ ...batch[0], error });
     }
   }
+  for (let i = 0; i < missing.length; i += 32) await embedBatch(missing.slice(i, i + 32));
   if (missing.length) writeVectorCache(file, cache);
   return output;
 }

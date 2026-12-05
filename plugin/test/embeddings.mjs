@@ -60,6 +60,34 @@ assert.deepEqual(first, second);
 assert.ok(fs.existsSync(file));
 console.log('✓ 向量缓存按内容哈希命中，可删除重算');
 
+const moderated = createEmbeddingProvider({
+  embeddingProvider: 'openai-compatible', embeddingBaseURL: 'https://mock.test/v1',
+  embeddingModel: 'moderated-embed', embeddingApiKey: 'test-only',
+}, {
+  env: {},
+  fetch: async (_url, options) => {
+    const input = JSON.parse(options.body).input;
+    if (input.some(text => text.includes('blocked'))) return {
+      ok: false, status: 502,
+      text: async () => 'upstream_422: {"error":{"message":"input rejected by content safety screening"}}',
+    };
+    return { ok: true, json: async () => ({ data: input.map((text, index) => ({ index, embedding: [text.length, 1, 0] })) }) };
+  },
+});
+const skipped = [];
+const salvaged = await embedWithCache([{ text: 'safe one' }, { text: 'blocked' }, { text: 'safe two' }], moderated, path.join(dir, 'moderated.json'), {
+  skipContentSafety: true, onSkip: item => skipped.push(item),
+});
+assert.equal(salvaged[0][0], 'safe one'.length);
+assert.equal(salvaged[1], undefined);
+assert.equal(salvaged[2][0], 'safe two'.length);
+assert.deepEqual(skipped.map(item => item.i), [1]);
+await assert.rejects(
+  embedWithCache([{ text: 'blocked' }], moderated, path.join(dir, 'strict.json')),
+  /content safety/,
+);
+console.log('✓ 批量 embedding 隔离审核拒绝条目，默认严格模式不变');
+
 const reranker = createReranker({ rerankerProvider: 'tei', rerankerBaseURL: 'https://rerank.test' }, {
   env: {},
   fetch: async () => ({ ok: true, json: async () => [{ index: 1, score: 0.9 }, { index: 0, score: 0.2 }] }),
