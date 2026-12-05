@@ -91,6 +91,8 @@ export function buildFactExtractionPrompt({ content, mode = 'concise', mission =
     { role: 'system', content: [
       '你是 Hindsight 风格的长期记忆抽取器。只输出 JSON：{"facts":[...]}。',
       '每段输入通常产出 2–5 条粗粒度叙事事实；很短输入可只产 1 条。不要碎片化，不要输出解释。',
+      '没有耐用事实时必须返回 {"facts":[]}。纯问题、闲聊、确认/续聊指令、重启通知等短暂状态，以及“像某物一样”这类不完整指代，不得改写成事实凑数。',
+      '短句也可能是重要偏好、决定、约束、纠正或项目进展，不能仅因短而丢弃；优先保留助手已经确认完成的具体结果，而非复述用户命令。',
       '共指消解到具体实体；相对时间转 ISO occurredStart/End；mentionedAt 由系统提供，不编造。',
       '用户/外部客观事实 factType=world，agent 的所作所为 factType=experience，观察=observation，主观信念=opinion。',
       '实体 fields: {name,type,canonical}，type 仅 PERSON/ORG/LOCATION/PRODUCT/CONCEPT/OTHER。',
@@ -128,6 +130,7 @@ export function parseExtractedFacts(raw, { bank = 'default', documentId, chunkId
       bank, documentId, chunkId, context,
       text: fact.text || fact.fact,
       factType,
+      contentHash: metadata.contentHash || null,
       tags: [...new Set([...tags, autoTag])],
       occurredStart: fact.occurredStart || fact.occurred_start || null,
       occurredEnd: fact.occurredEnd || fact.occurred_end || null,

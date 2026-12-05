@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { scopeKey, scopeVariants } from './consolidation.js';
 
@@ -16,7 +15,6 @@ export function similarity(a, b) {
   const intersection = [...left].filter(token => right.has(token)).length;
   return intersection / (left.size + right.size - intersection);
 }
-
 export function deduplicateFacts(facts, { nearDuplicateThreshold = 0.92 } = {}) {
   const groups = [];
   for (const fact of facts) {
@@ -26,31 +24,40 @@ export function deduplicateFacts(facts, { nearDuplicateThreshold = 0.92 } = {}) 
     if (group) { group.members.push(fact); continue; }
     groups.push({ canonical: fact, text, members: [fact] });
   }
-  return {
-    groups,
-    facts: groups.map(group => group.canonical),
-    duplicates: facts.length - groups.length,
-  };
+  return { groups, facts: groups.map(group => group.canonical), duplicates: facts.length - groups.length };
 }
 
 const locks = new Map();
 const initialState = () => ({ state: 'idle', runId: null, error: null, history: [] });
+const parseOwner = raw => {
+  try { return JSON.parse(raw); } catch { return { pid: Number(String(raw).trim()) || null, token: null }; }
+};
+const pidAlive = pid => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+};
 
 export class ConsolidationRunner {
   constructor(dir, { lockMs = 30000 } = {}) {
     this.dir = dir;
+    this.lockKey = path.resolve(dir);
     this.stateFile = path.join(dir, 'consolidation-state.json');
     this.historyFile = path.join(dir, 'consolidation-history.jsonl');
+    this.lockFile = path.join(dir, 'consolidation.lock');
     this.lockMs = lockMs;
   }
 
   read() {
-    try { return { ...initialState(), ...JSON.parse(fs.readFileSync(this.stateFile, 'utf8')) }; } catch { return initialState(); }
+    try { return { ...initialState(), ...JSON.parse(fs.readFileSync(this.stateFile, 'utf8')) }; }
+    catch (error) {
+      if (error.code === 'ENOENT') return initialState();
+      return { ...initialState(), state: 'failed', error: 'consolidation state unreadable: ' + error.message };
+    }
   }
 
   write(state) {
     fs.mkdirSync(this.dir, { recursive: true });
-    const tmp = this.stateFile + '.tmp';
+    const tmp = this.stateFile + '.' + process.pid + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, this.stateFile);
   }
@@ -60,37 +67,69 @@ export class ConsolidationRunner {
   }
 
   acquire(bank) {
-    if (locks.has(bank)) throw new Error('consolidation busy: ' + bank);
-    const file = path.join(this.dir, 'consolidation-' + bank + '.lock');
-    if (fs.existsSync(file)) {
-      const age = Date.now() - fs.statSync(file).mtimeMs;
-      if (age < this.lockMs) throw new Error('consolidation busy: ' + bank);
-      fs.rmSync(file, { force: true });
+    if (locks.has(this.lockKey)) throw new Error('consolidation busy: ' + bank);
+    fs.mkdirSync(this.dir, { recursive: true });
+    const token = process.pid + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+    const owner = { file: this.lockFile, token };
+    const create = () => {
+      fs.writeFileSync(this.lockFile, JSON.stringify({ pid: process.pid, token, createdAt: new Date().toISOString() }), { flag: 'wx', mode: 0o600 });
+      locks.set(this.lockKey, owner);
+      return owner;
+    };
+    if (!fs.existsSync(this.lockFile)) return create();
+    const raw = fs.readFileSync(this.lockFile, 'utf8');
+    const previous = parseOwner(raw);
+    const age = Date.now() - fs.statSync(this.lockFile).mtimeMs;
+    if (pidAlive(previous.pid) || (!previous.pid && age < this.lockMs)) throw new Error('consolidation busy: ' + bank);
+    // rename 只有一个竞争者能成功，避免 exists/rm/wx 的破锁竞态。
+    const quarantine = this.lockFile + '.stale.' + token;
+    try { fs.renameSync(this.lockFile, quarantine); } catch { throw new Error('consolidation busy: ' + bank); }
+    try {
+      const acquired = create();
+      fs.rmSync(quarantine, { force: true });
+      return acquired;
+    } catch (error) {
+      fs.rmSync(quarantine, { force: true });
+      throw error;
     }
-    fs.writeFileSync(file, String(process.pid), { flag: 'wx', mode: 0o600 });
-    locks.set(bank, file);
-    return file;
+  }
+
+  touch(owner) {
+    if (locks.get(this.lockKey)?.token !== owner.token) return;
+    try {
+      const current = parseOwner(fs.readFileSync(owner.file, 'utf8'));
+      if (current.token === owner.token) {
+        const now = new Date();
+        fs.utimesSync(owner.file, now, now);
+      }
+    } catch { /* 活 PID 仍提供保护；心跳失败不能中断整合 */ }
   }
 
   release(bank) {
-    const file = locks.get(bank);
-    if (file) fs.rmSync(file, { force: true });
-    locks.delete(bank);
+    const owner = locks.get(this.lockKey);
+    if (!owner) return;
+    locks.delete(this.lockKey);
+    try {
+      const current = parseOwner(fs.readFileSync(owner.file, 'utf8'));
+      if (current.token === owner.token) fs.rmSync(owner.file, { force: true });
+    } catch { /* 已被替换或清理的锁不属于当前 owner */ }
   }
 
-  async run(bank, task, { autoResume = true } = {}) {
-    const lock = this.acquire(bank);
-    const runId = `consolidation-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  async run(bank, task, { autoResume = true, facts = [] } = {}) {
+    const owner = this.acquire(bank);
+    const heartbeat = setInterval(() => this.touch(owner), Math.max(250, Math.floor(this.lockMs / 3)));
+    heartbeat.unref?.();
+    const runId = 'consolidation-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
     let state = this.read();
-    if (state.state === 'failed' && !autoResume) throw new Error('consolidation 已暂停，请先 resume');
-    if (state.state === 'failed') state = { ...state, resumedFrom: state.runId };
     try {
+      if (state.state === 'failed' && !autoResume) throw new Error('consolidation 已暂停，请先 resume');
+      if (state.state === 'failed') state = { ...state, resumedFrom: state.runId };
       state = { ...state, state: 'preparing', runId, error: null };
       this.write(state);
-      const dedup = deduplicateFacts([]);
+      const dedup = deduplicateFacts(typeof facts === 'function' ? await facts() : facts);
       state = { ...state, state: 'consolidating' };
       this.write(state);
-      const result = await task({ deduplicateFacts, scopeKey, scopeVariants, state: () => state });
+      const result = await task({ deduplicateFacts, scopeKey, scopeVariants, state: () => state, dedup });
       state = { ...state, state: 'committing' };
       this.write(state);
       state = { ...state, state: 'committed', finishedAt: new Date().toISOString(), history: [...(state.history || []), { runId, state: 'committed' }].slice(-20) };
@@ -102,7 +141,10 @@ export class ConsolidationRunner {
       this.write(state);
       this.record(state);
       throw error;
-    } finally { this.release(bank); }
+    } finally {
+      clearInterval(heartbeat);
+      this.release(bank);
+    }
   }
 
   status() { return this.read(); }

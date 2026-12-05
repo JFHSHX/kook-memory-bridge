@@ -8,6 +8,7 @@ import { resolveBankConfig } from './banks.js';
 import { prepareDocument } from './documents.js';
 import { createLLMClient, extractFacts } from './llm.js';
 import { createEmbeddingProvider, embedWithCache, cosineSimilarity } from './embeddings.js';
+import { filterAutoCaptureUnits } from './capture-quality.js';
 
 const entityNames = unit => new Set((unit.entities || []).map(e => e.canonical || String(e.name || e).toLocaleLowerCase()));
 
@@ -105,6 +106,7 @@ export async function retainDocument(cfg, dir, args = {}) {
   let degraded = '';
   const notes = defended.hits.length ? [`Defense 已脱敏：${defended.hits.join(', ')}`] : [];
   let units = [];
+  const autoCaptureQuality = args.autoCaptureFallback ? { extracted: 0, empty: 0, lowValue: 0, duplicates: 0, persisted: 0 } : null;
   const makeUnit = (chunk, extra = {}) => {
     const factType = args.factType || 'world';
     const autoTag = factType === 'experience' ? '#exp' : factType === 'observation' ? '#observation' : factType === 'opinion' ? '#opinion' : '#fact';
@@ -150,7 +152,13 @@ export async function retainDocument(cfg, dir, args = {}) {
           units.push(makeUnit(chunk, { metadata: { mode: actualMode, extractionFallback: reason } }));
           continue;
         }
+        if (autoCaptureQuality) autoCaptureQuality.extracted += facts.length;
         if (!facts.length) {
+          if (args.autoCaptureFallback) {
+            autoCaptureQuality.empty++;
+            notes.push(`${chunk.id} 没有耐用事实，已跳过自动抓取`);
+            continue;
+          }
           notes.push(`${chunk.id} 未抽得事实，已按原文保留`);
           units.push(makeUnit(chunk, { metadata: { mode: actualMode, extractionFallback: 'empty-llm-result' } }));
         } else {
@@ -163,11 +171,21 @@ export async function retainDocument(cfg, dir, args = {}) {
     }
   }
 
+  if (autoCaptureQuality) {
+    const filtered = filterAutoCaptureUnits(units, readMemory(dir));
+    units = filtered.units;
+    autoCaptureQuality.lowValue = filtered.lowValue.length;
+    autoCaptureQuality.duplicates = filtered.duplicates.length;
+    if (filtered.lowValue.length) notes.push(`自动去噪跳过 ${filtered.lowValue.length} 条低价值内容`);
+    if (filtered.duplicates.length) notes.push(`自动去重跳过 ${filtered.duplicates.length} 条同文档、同事发时间的规范化重复`);
+  }
+
   const persisted = [];
   for (const unit of units) {
     persisted.push(await persistNewUnit(cfg, dir, unit, { bestEffortEmbedding: args.autoCaptureFallback === true }));
   }
   const entries = persisted.map(x => x.entry);
+  if (autoCaptureQuality) autoCaptureQuality.persisted = entries.length;
   notes.push(...persisted.map(x => x.note).filter(Boolean));
   const embeddingFallback = [...new Set(entries.map(entry => entry.metadata?.embeddingFallback).filter(Boolean))];
   if (embeddingFallback.length) {
@@ -180,6 +198,7 @@ export async function retainDocument(cfg, dir, args = {}) {
     count: entries.length, ids: entries.map(e => e.msgId), facts: entries,
     id: entries[0]?.id, msgId: entries[0]?.msgId, date: entries[0]?.date,
     tags: entries[0]?.tags || [], text: entries[0]?.text,
+    quality: autoCaptureQuality,
     notes,
   };
 }

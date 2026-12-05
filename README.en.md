@@ -75,7 +75,9 @@ Provider options:
 dsh plugin --profile web add ~/.dsh/dsh-go/plugins/kook-memory-bridge
 ```
 
-Restart the engine after code changes. `autoCapture` is opt-in and also requires an LLM. Set `autoCaptureFactType=experience` to route automatic captures to the `exp` channel; otherwise they go to the main channel.
+Restart the engine after code changes. `autoCapture` is opt-in and also requires an LLM. Set `autoCaptureFactType=experience` to route automatic captures to the `exp` channel; otherwise they go to the main channel. Empty extraction results and a narrow set of transient status messages are skipped; retries are idempotent only within the same document and occurrence window. Cross-document repetitions, version numbers, entity whitespace and negation changes are preserved for consolidation.
+
+Set `autoStartRuntime=true` to manage the full runtime lifecycle. `autoConsolidate=true` explicitly enables on-demand consolidation (off by default), using the existing `kook_consolidate` path without rewriting raw facts. Configure `autoConsolidateThreshold` (10), `autoConsolidateIntervalMs` (21600000), `autoConsolidateBackoffMs` (60000), and `autoConsolidateMaxBackoffMs` (3600000).
 
 ## v0.4.0 second-stage capabilities
 

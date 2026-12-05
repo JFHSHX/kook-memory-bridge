@@ -94,8 +94,8 @@ export function createAdvancedTools(cfg, dir) {
     execute: async (args = {}) => {
       await ensureCache();
       const bank = args.bank || 'default';
-      const rows = readMemory(dir);
       return consolidationRunner.run(bank, async () => {
+      const rows = readMemory(dir);
       const wanted = args.factIds ? new Set(args.factIds.map(String)) : null;
       let facts = rows.filter(e => e.bank === bank && e.kind === 'memory' && (!wanted || wanted.has(idOf(e))));
       const covered = new Set(rows.filter(e => e.bank === bank && e.kind === 'observation').flatMap(o => o.sourceMemoryIds || []));
@@ -152,7 +152,7 @@ export function createAdvancedTools(cfg, dir) {
         }
       }
       return { ok: true, mode: 'llm-reconcile', ...counts, note: '' };
-      }, { facts: rows.filter(e => e.bank === bank && e.kind === 'memory') });
+      }, { facts: () => readMemory(dir).filter(e => e.bank === bank && e.kind === 'memory') });
     },
   };
 

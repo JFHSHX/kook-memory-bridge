@@ -2,8 +2,8 @@
 
 ## 当前版本与位置
 
-- 版本：v0.4.0（隔离 worktree：`C:\Users\Administrator\.dsh\dsh-go\plugins\kook-memory-bridge\.agents\worktrees\kook-hindsight-parity`）。
-- 主仓库：`C:\Users\Administrator\.dsh\dsh-go\plugins\kook-memory-bridge`。
+- 当前发布版本：v0.4.1；质量优化改动位于 v0.4.1 之后，尚未单独发布。
+- 主仓库：`/root/workspace/kook-memory-bridge`。
 - KOOK 主库与本地缓存/向量分离；频道 ID 与密钥只在本地配置，不进入仓库。
 
 ## 已交付模块
@@ -13,6 +13,8 @@
 3. `plugin/lib/consolidation-state.js`：状态机、锁、恢复、去重。
 4. `plugin/lib/http-server.js`：HTTP API 与 `kook_http`；`standalone/http.mjs` 独立启动。
 5. `standalone/cron.mjs`、`standalone/scheduler-core.mjs`：每模型 cron、最小间隔、after-consolidation、dry-run 和动态 next-run。
+6. `plugin/lib/capture-quality.js`：保守去噪、同文档幂等和完整会话指纹。
+7. `plugin/lib/auto-consolidation.js`：按实际新增计数、阈值触发、失败退避和可观测状态。
 
 ## 验证命令
 
@@ -35,6 +37,7 @@ node standalone/http.mjs
 - 可选频道映射：`channels.mental` 与 `channels.exp`；不配时保持单频道兼容。
 - `llmDisableThinking=true` 用于推理模型；慢速 embedding 可调整 `embeddingTimeoutMs`；Mental Model 单次请求超时可调整 `mentalModelTimeoutMs`（默认 120000）。
 - `autoCapture=true` 开启 turn-stopping 自动沉淀；`autoCaptureFactType=experience` 让自动写入进入 `exp` 频道，默认 world 进主频道。
+- `autoConsolidate=true` 显式开启按需自动整合（默认关闭）；阈值默认 10、最小间隔 6 小时，失败保留 pending 并指数退避。详见 `docs/quality-optimization.md`。
 
 ## 未完成边界
 
@@ -44,6 +47,6 @@ node standalone/http.mjs
 
 ## 后续建议
 
-1. 合并 worktree 分支并运行完整测试。
-2. 推送 main 后创建 v0.4.0 GitHub Release。
-3. 若继续补齐，优先做完整文档 replace/append delta、更多 BM25 后端与运维 trace。
+1. 部署质量优化后观察真实 auto_capture 的 quality 计数与 auto_consolidation 状态。
+2. 旧低价值记忆只列候选，取得用户确认后再清理；不静默删除 raw facts。
+3. 非必要的上游基础设施、完整 39 工具与 admin UI 不作为当前质量目标。
