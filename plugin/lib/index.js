@@ -498,7 +498,7 @@ export function apply(ctx, config = {}) {
         text: conversationText, mode: 'concise', bank: effectiveConfig.bank || 'default', factType: effectiveConfig.autoCaptureFactType || 'world',
         tags: ['#auto-capture'], metadata: { harness: 'dsh' }, autoCaptureFallback: true,
       });
-      diag(dir, 'auto_capture', { sid, count: result.count, documentId: result.documentId });
+      diag(dir, 'auto_capture', { sid, count: result.count, documentId: result.documentId, degraded: result.degraded, embeddingFallback: result.embeddingFallback });
     } catch (error) {
       diag(dir, 'auto_capture_error', { message: String(error?.message || error) });
       try { ctx.logger?.warn?.(`kook-memory-bridge: 自动沉淀失败：${error?.message || error}`); } catch { /* 静默 */ }

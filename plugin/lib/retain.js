@@ -11,7 +11,7 @@ import { createEmbeddingProvider, embedWithCache, cosineSimilarity } from './emb
 
 const entityNames = unit => new Set((unit.entities || []).map(e => e.canonical || String(e.name || e).toLocaleLowerCase()));
 
-export async function enrichUnitLinks(cfg, dir, input) {
+export async function enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding = false } = {}) {
   const unit = normalizeUnit(input);
   const candidates = readMemory(dir).filter(e => e.bank === unit.bank && e.kind === 'memory');
   const links = [...unit.links];
@@ -29,19 +29,26 @@ export async function enrichUnitLinks(cfg, dir, input) {
     const hours = Math.abs(Date.parse(entry.occurredStart || entry.mentionedAt || entry.date) - event) / 3600000;
     links.push({ target: entry.msgId, type: 'temporal', weight: Math.max(0.3, 1 - hours / 24) });
   }
+  let embeddingFallback = '';
   if ((cfg.embeddingProvider || 'none') !== 'none' && candidates.length) {
-    const provider = createEmbeddingProvider(cfg);
-    const vectors = await embedWithCache([...candidates, unit], provider, path.join(dir, 'vectors.json'));
-    const query = vectors.at(-1);
-    const semantic = candidates.map((entry, i) => ({ entry, score: cosineSimilarity(query, vectors[i]) }))
-      .filter(x => x.score >= 0.7).sort((a, b) => b.score - a.score).slice(0, 5);
-    for (const { entry, score } of semantic) links.push({ target: entry.msgId, type: 'semantic', weight: score });
+    try {
+      const provider = createEmbeddingProvider(cfg);
+      const vectors = await embedWithCache([...candidates, unit], provider, path.join(dir, 'vectors.json'));
+      const query = vectors.at(-1);
+      const semantic = candidates.map((entry, i) => ({ entry, score: cosineSimilarity(query, vectors[i]) }))
+        .filter(x => x.score >= 0.7).sort((a, b) => b.score - a.score).slice(0, 5);
+      for (const { entry, score } of semantic) links.push({ target: entry.msgId, type: 'semantic', weight: score });
+    } catch (error) {
+      if (!bestEffortEmbedding) throw error;
+      // 自动沉淀的核心是保存记忆；可选语义链接失败不能再次丢失整轮对话。
+      embeddingFallback = /HTTP 422|content safety/i.test(String(error?.message || error)) ? 'content-safety' : 'embedding-error';
+    }
   }
-  return normalizeUnit({ ...unit, links });
+  return normalizeUnit({ ...unit, links, metadata: { ...unit.metadata, ...(embeddingFallback ? { embeddingFallback } : {}) } });
 }
 
-export async function persistNewUnit(cfg, dir, input, { enrich = true } = {}) {
-  const unit = enrich ? await enrichUnitLinks(cfg, dir, input) : normalizeUnit(input);
+export async function persistNewUnit(cfg, dir, input, { enrich = true, bestEffortEmbedding = false } = {}) {
+  const unit = enrich ? await enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding }) : normalizeUnit(input);
   const channelId = channelFor(cfg, unit) || requireChannel(cfg, readState(dir));
   const sent = await kook.send(cfg, channelId, formatUnitMessage(unit, resolveKey(cfg)));
   const ts = Number(sent.msg_timestamp) || Date.now();
@@ -151,12 +158,19 @@ export async function retainDocument(cfg, dir, args = {}) {
   }
 
   const persisted = [];
-  for (const unit of units) persisted.push(await persistNewUnit(cfg, dir, unit));
+  for (const unit of units) {
+    persisted.push(await persistNewUnit(cfg, dir, unit, { bestEffortEmbedding: args.autoCaptureFallback === true }));
+  }
   const entries = persisted.map(x => x.entry);
   notes.push(...persisted.map(x => x.note).filter(Boolean));
+  const embeddingFallback = [...new Set(entries.map(entry => entry.metadata?.embeddingFallback).filter(Boolean))];
+  if (embeddingFallback.length) {
+    notes.push(`embedding 不可用（${embeddingFallback.join(', ')}），已跳过语义链接并保留记忆`);
+    if (!degraded) degraded = `embedding-${embeddingFallback[0]}`;
+  }
   return {
     ok: true, bank, documentId: prepared.documentId, contentHash: prepared.contentHash,
-    requestedMode, actualMode, degraded: degraded || null,
+    requestedMode, actualMode, degraded: degraded || null, embeddingFallback,
     count: entries.length, ids: entries.map(e => e.msgId), facts: entries,
     id: entries[0]?.id, msgId: entries[0]?.msgId, date: entries[0]?.date,
     tags: entries[0]?.tags || [], text: entries[0]?.text,

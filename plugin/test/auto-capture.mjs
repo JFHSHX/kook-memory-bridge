@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { apply } from '../lib/index.js';
 import { readMemory } from '../lib/core.js';
+import { retainDocument } from '../lib/retain.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kook-auto-capture-'));
 const key = '33'.repeat(32);
@@ -54,9 +55,14 @@ try {
   assert.ok(events.some(event => event.event === 'auto_capture_registered'));
   assert.equal(events.filter(event => event.event === 'auto_capture').length, 2);
   assert.ok(events.some(event => event.event === 'auto_capture_skip' && event.reason === 'duplicate'));
+  let rejectExtraction = true;
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(String(input));
-    if (url.href === 'https://mock.llm/v1/chat/completions') return { ok: false, status: 422, statusText: 'HTTP 422', text: async () => 'input rejected by content safety screening', json: async () => ({ error: { message: 'input rejected by content safety screening' } }) };
+    if (url.href === 'https://mock.llm/v1/chat/completions') {
+      if (rejectExtraction) return { ok: false, status: 422, statusText: 'HTTP 422', text: async () => 'input rejected by content safety screening', json: async () => ({ error: { message: 'input rejected by content safety screening' } }) };
+      return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ facts: [{ text: '抽取成功但语义链接失败仍保留记忆', factType: 'experience' }] }) } }] }) };
+    }
+    if (url.href === 'https://mock.embed/v1/embeddings') return { ok: false, status: 422, statusText: 'HTTP 422', text: async () => 'input rejected by content safety screening' };
     if (url.pathname.endsWith('/message/create')) {
       const body = JSON.parse(options.body);
       created.push(body);
@@ -71,7 +77,36 @@ try {
   assert.equal(fallbackRows.length, 1);
   assert.ok(fallbackRows[0].text.includes('新的项目决定'));
   assert.equal(fallbackRows[0].tags.includes('#auto-capture'), true);
-  console.log('✓ autoCapture 在 turn-stopping 自动抽取并写入记忆，422 明确降级保留脱敏原文');
+
+  const embeddingConfig = {
+    botToken: 'mock', channelId: 'channel-1', channels: { exp: 'exp-channel' }, key,
+    llmBaseURL: 'https://mock.llm/v1', llmModel: 'mock', llmApiKeyEnv: 'TEST_KEY',
+    embeddingProvider: 'openai-compatible', embeddingBaseURL: 'https://mock.embed/v1',
+    embeddingModel: 'mock-embed', embeddingApiKeyEnv: 'TEST_KEY',
+  };
+  rejectExtraction = false;
+  const embeddingOnly = await retainDocument(embeddingConfig, dir, {
+    text: '抽取成功但语义链接失败仍保留记忆', mode: 'concise', factType: 'experience',
+    tags: ['#auto-capture'], autoCaptureFallback: true,
+  });
+  assert.equal(embeddingOnly.count, 1);
+  assert.equal(embeddingOnly.degraded, 'embedding-content-safety');
+  assert.deepEqual(embeddingOnly.embeddingFallback, ['content-safety']);
+  assert.equal(embeddingOnly.facts[0].metadata.embeddingFallback, 'content-safety');
+  assert.ok(embeddingOnly.notes.some(note => note.includes('已跳过语义链接并保留记忆')));
+
+  rejectExtraction = true;
+  const bothRejected = await retainDocument(embeddingConfig, dir, {
+    text: '抽取与语义链接均被审核拒绝时仍保留脱敏原文', mode: 'concise', factType: 'experience',
+    tags: ['#auto-capture'], autoCaptureFallback: true,
+  });
+  assert.equal(bothRejected.count, 1);
+  assert.equal(bothRejected.degraded, 'content-safety');
+  assert.deepEqual(bothRejected.embeddingFallback, ['content-safety']);
+  assert.equal(bothRejected.facts[0].metadata.extractionFallback, 'content-safety');
+  assert.equal(bothRejected.facts[0].metadata.embeddingFallback, 'content-safety');
+  assert.ok(bothRejected.facts[0].text.includes('仍保留脱敏原文'));
+  console.log('✓ autoCapture 自动写入；抽取或 embedding 的 422 均明确降级且保留脱敏原文');
 } finally {
   globalThis.fetch = realFetch;
   fs.rmSync(dir, { recursive: true, force: true });
