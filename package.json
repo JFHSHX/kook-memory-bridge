@@ -1,6 +1,6 @@
 {
   "name": "kook-memory-bridge",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "KOOK 主库＋AES-256-GCM＋可重建缓存的 Hindsight 风格长期记忆引擎",
   "license": "MIT",
   "main": "src/bridge.js",

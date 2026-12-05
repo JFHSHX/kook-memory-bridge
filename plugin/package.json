@@ -1,6 +1,6 @@
 {
   "name": "kook-memory-bridge",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Hindsight-style memory on KOOK: 14 tools for retain/recall/rebuild/bank/edit/forget/pin/reflect/consolidate/mental-model/directive/pages/http; TEMPR+RRF, optional embeddings/rerank, kmb2, AES-256-GCM, rebuildable cache, DSH lifecycle, MCP stdio and HTTP",
   "type": "module",
   "main": "lib/index.js",
