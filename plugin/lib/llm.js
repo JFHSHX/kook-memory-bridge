@@ -1,4 +1,4 @@
-import { normalizeUnit } from './units.js';
+import { normalizeUnit, LINK_TYPES } from './units.js';
 import { validateObservationDecision } from './consolidation.js';
 import { resolveProviderKey } from './provider-credentials.js';
 
@@ -116,6 +116,11 @@ export function parseExtractedFacts(raw, { bank = 'default', documentId, chunkId
       // 纠正为合法因果边；新事实的 msgId 在落库后解析。
       if (/^documentId:\d+$/i.test(String(link.type || link.link_type || ''))) {
         return { ...link, type: 'caused_by' };
+      }
+      // URL 是目标地址而非关系类型；其他未支持的关系安全归为语义边。
+      // 不让可选的模型链接使整条事实丢失。
+      if (!LINK_TYPES.has(String(link.type || link.link_type || 'entity'))) {
+        return { ...link, type: 'semantic' };
       }
       return link;
     });

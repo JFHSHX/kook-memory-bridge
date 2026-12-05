@@ -496,7 +496,7 @@ export function apply(ctx, config = {}) {
       const conversationText = [prompt, assistantTextOf(events)].filter(Boolean).join('\n\n');
       const result = await retainDocument(effectiveConfig, dir, {
         text: conversationText, mode: 'concise', bank: effectiveConfig.bank || 'default', factType: effectiveConfig.autoCaptureFactType || 'world',
-        tags: ['#auto-capture'], metadata: { harness: 'dsh' },
+        tags: ['#auto-capture'], metadata: { harness: 'dsh' }, autoCaptureFallback: true,
       });
       diag(dir, 'auto_capture', { sid, count: result.count, documentId: result.documentId });
     } catch (error) {

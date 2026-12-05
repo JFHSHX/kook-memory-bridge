@@ -117,14 +117,26 @@ export async function retainDocument(cfg, dir, args = {}) {
       units = prepared.chunks.map(chunk => makeUnit(chunk));
     } else {
       for (const chunk of prepared.chunks) {
-        const facts = await extractFacts(client, {
-          content: chunk.text, mode: requestedMode,
-          mission: [bankConfig.retainMission, args.customInstructions].filter(Boolean).join('\n'),
-          context: args.context || '', now: new Date(ts).toISOString(),
-          bank, documentId: prepared.documentId, chunkId: chunk.id,
-          tags: args.tags, context: args.context || '', mentionedAt, factType: args.factType,
-          metadata: { ...(args.metadata || {}), mode: actualMode, contentHash: prepared.contentHash },
-        });
+        let facts;
+        try {
+          facts = await extractFacts(client, {
+            content: chunk.text, mode: requestedMode,
+            mission: [bankConfig.retainMission, args.customInstructions].filter(Boolean).join('\n'),
+            context: args.context || '', now: new Date(ts).toISOString(),
+            bank, documentId: prepared.documentId, chunkId: chunk.id,
+            tags: args.tags, context: args.context || '', mentionedAt, factType: args.factType,
+            metadata: { ...(args.metadata || {}), mode: actualMode, contentHash: prepared.contentHash },
+          });
+        } catch (error) {
+          // 自动沉淀不能因上游内容审核或格式偏差而静默丢失整轮对话。
+          // 手动 retain 保持严格失败；自动模式明确标记并保存已脱敏原文。
+          if (!args.autoCaptureFallback) throw error;
+          const reason = /HTTP 422|content safety/i.test(String(error?.message || error)) ? 'content-safety' : 'extraction-error';
+          degraded = reason;
+          notes.push(`${chunk.id} 自动抽取不可用（${reason}），已按脱敏原文保留`);
+          units.push(makeUnit(chunk, { metadata: { mode: actualMode, extractionFallback: reason } }));
+          continue;
+        }
         if (!facts.length) {
           notes.push(`${chunk.id} 未抽得事实，已按原文保留`);
           units.push(makeUnit(chunk, { metadata: { mode: actualMode, extractionFallback: 'empty-llm-result' } }));

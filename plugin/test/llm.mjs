@@ -62,7 +62,10 @@ assert.equal(parseExtractedFacts({ facts: [{ text: '' }] }, { documentId: 'doc-e
 const documentLink = parseExtractedFacts({ facts: [{ text: '文档内事实', links: [{ target: 'doc-1:0', type: 'documentId:0' }] }] }, { documentId: 'doc-1' });
 assert.equal(documentLink[0].links[0].type, 'caused_by');
 assert.equal(documentLink[0].links[0].target, 'doc-1:0');
-console.log('✓ 叙事事实抽取保留时间/实体/文档/factType，空事实项与文档链接兼容');
+const urlLink = parseExtractedFacts({ facts: [{ text: '参考链接', links: [{ target: 'https://example.com', type: 'URL' }] }] }, { documentId: 'doc-url' });
+assert.equal(urlLink[0].links[0].type, 'semantic');
+assert.equal(urlLink[0].links[0].target, 'https://example.com');
+console.log('✓ 叙事事实抽取保留时间/实体/文档/factType，空事实项与文档/URL 链接兼容');
 
 const obsPrompt = buildObservationReconcilePrompt({ observations: [], facts });
 assert.ok(obsPrompt[0].content.includes('raw facts 永不修改'));

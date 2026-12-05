@@ -54,7 +54,24 @@ try {
   assert.ok(events.some(event => event.event === 'auto_capture_registered'));
   assert.equal(events.filter(event => event.event === 'auto_capture').length, 2);
   assert.ok(events.some(event => event.event === 'auto_capture_skip' && event.reason === 'duplicate'));
-  console.log('✓ autoCapture 在 turn-stopping 自动抽取并写入记忆');
+  globalThis.fetch = async (input, options = {}) => {
+    const url = new URL(String(input));
+    if (url.href === 'https://mock.llm/v1/chat/completions') return { ok: false, status: 422, statusText: 'HTTP 422', text: async () => 'input rejected by content safety screening', json: async () => ({ error: { message: 'input rejected by content safety screening' } }) };
+    if (url.pathname.endsWith('/message/create')) {
+      const body = JSON.parse(options.body);
+      created.push(body);
+      return { ok: true, json: async () => ({ code: 0, data: { msg_id: 'capture-fallback', msg_timestamp: Date.now() } }) };
+    }
+    throw new Error('unexpected ' + url.href);
+  };
+  await handlers.get('agent/pre-step')({ agent }, async () => ({ kind: 'enter', messages: [{ role: 'user', content: '新的项目决定' }] }));
+  agent.session.snapshotEvents = () => [{ role: 'user', content: '新的项目决定' }, { role: 'assistant', content: '已记录新的项目决定' }];
+  await handlers.get('agent/turn-stopping')({ agent });
+  const fallbackRows = readMemory(dir).filter(row => row.metadata?.extractionFallback === 'content-safety');
+  assert.equal(fallbackRows.length, 1);
+  assert.ok(fallbackRows[0].text.includes('新的项目决定'));
+  assert.equal(fallbackRows[0].tags.includes('#auto-capture'), true);
+  console.log('✓ autoCapture 在 turn-stopping 自动抽取并写入记忆，422 明确降级保留脱敏原文');
 } finally {
   globalThis.fetch = realFetch;
   fs.rmSync(dir, { recursive: true, force: true });
