@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {
   requireChannel, readState, resolveKey, formatUnitMessage, kook, channelFor,
-  readMemory, appendMemory, writeMemory, defenseApply, dateOf,
+  readMemory, appendMemory, writeMemory, defenseApply, dateOf, fitUnitToKook,
 } from './core.js';
 import { normalizeUnit } from './units.js';
 import { resolveBankConfig } from './banks.js';
@@ -55,16 +55,21 @@ export async function enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding = f
 }
 
 export async function persistNewUnit(cfg, dir, input, { enrich = true, bestEffortEmbedding = false } = {}) {
-  const unit = enrich ? await enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding }) : normalizeUnit(input);
+  let unit = enrich ? await enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding }) : normalizeUnit(input);
   const channelId = channelFor(cfg, unit) || requireChannel(cfg, readState(dir));
-  const sent = await kook.send(cfg, channelId, formatUnitMessage(unit, resolveKey(cfg)));
+  const key = resolveKey(cfg);
+  let note = '';
+  if (bestEffortEmbedding) {
+    unit = fitUnitToKook(unit, key);
+    if (unit.metadata.linkPruned) note = `为符合 KOOK 传输预算，已裁剪 ${unit.metadata.linkPruned} 条可重建弱链接`;
+  }
+  const sent = await kook.send(cfg, channelId, formatUnitMessage(unit, key));
   const ts = Number(sent.msg_timestamp) || Date.now();
   const entry = {
     ...unit, id: String(sent.msg_id), msgId: String(sent.msg_id), ts,
     date: dateOf(unit.mentionedAt || ts), createdAt: new Date(ts).toISOString(),
   };
-  let note = '';
-  try { appendMemory(dir, entry); } catch (error) { note = `KOOK 已写入，缓存待重建：${error?.message || error}`; }
+  try { appendMemory(dir, entry); } catch (error) { note = [note, `KOOK 已写入，缓存待重建：${error?.message || error}`].filter(Boolean).join('；'); }
   return { entry, note };
 }
 
@@ -106,7 +111,7 @@ export async function retainDocument(cfg, dir, args = {}) {
   let degraded = '';
   const notes = defended.hits.length ? [`Defense 已脱敏：${defended.hits.join(', ')}`] : [];
   let units = [];
-  const autoCaptureQuality = args.autoCaptureFallback ? { extracted: 0, empty: 0, lowValue: 0, duplicates: 0, persisted: 0 } : null;
+  const autoCaptureQuality = args.autoCaptureFallback ? { extracted: 0, empty: 0, lowValue: 0, duplicates: 0, persisted: 0, linkPruned: 0 } : null;
   const makeUnit = (chunk, extra = {}) => {
     const factType = args.factType || 'world';
     const autoTag = factType === 'experience' ? '#exp' : factType === 'observation' ? '#observation' : factType === 'opinion' ? '#opinion' : '#fact';
@@ -185,7 +190,10 @@ export async function retainDocument(cfg, dir, args = {}) {
     persisted.push(await persistNewUnit(cfg, dir, unit, { bestEffortEmbedding: args.autoCaptureFallback === true }));
   }
   const entries = persisted.map(x => x.entry);
-  if (autoCaptureQuality) autoCaptureQuality.persisted = entries.length;
+  if (autoCaptureQuality) {
+    autoCaptureQuality.persisted = entries.length;
+    autoCaptureQuality.linkPruned = persisted.reduce((sum, item) => sum + (Number(item.entry.metadata?.linkPruned) || 0), 0);
+  }
   notes.push(...persisted.map(x => x.note).filter(Boolean));
   const embeddingFallback = [...new Set(entries.map(entry => entry.metadata?.embeddingFallback).filter(Boolean))];
   if (embeddingFallback.length) {

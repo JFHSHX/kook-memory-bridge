@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { normalizeUnit, encodeUnit, decodeUnit, documentIdFor, entityKey } from '../lib/units.js';
-import { formatUnitMessage, parseMemoryMessage } from '../lib/core.js';
+import { formatUnitMessage, parseMemoryMessage, fitUnitToKook, KOOK_UNIT_MESSAGE_LIMIT } from '../lib/core.js';
 
 const key = Buffer.from('22'.repeat(32), 'hex');
 const unit = normalizeUnit({
@@ -38,3 +38,22 @@ assert.equal(documentIdFor('abc'), documentIdFor('abc'));
 assert.notEqual(documentIdFor('abc'), documentIdFor('abd'));
 assert.equal(entityKey({ name: 'React', type: 'PRODUCT' }), 'PRODUCT:react');
 console.log('✓ 校验、稳定文档 id、实体键');
+
+const oversized = normalizeUnit({
+  ...unit,
+  links: [
+    { target: 'cause-root', type: 'caused_by', weight: 1 },
+    ...Array.from({ length: 30 }, (_, i) => ({ target: 'temporal-' + i, type: 'temporal', weight: 0.8 })),
+    ...Array.from({ length: 5 }, (_, i) => ({ target: 'entity-' + i, type: 'entity', weight: 1 })),
+    ...Array.from({ length: 5 }, (_, i) => ({ target: 'semantic-' + i, type: 'semantic', weight: 0.9 })),
+  ],
+});
+assert.throws(() => formatUnitMessage(oversized, key), /安全传输预算/);
+const fitted = fitUnitToKook(oversized, key);
+assert.ok(fitted.metadata.linkPruned > 0);
+assert.ok(formatUnitMessage(fitted, key).length <= KOOK_UNIT_MESSAGE_LIMIT);
+assert.equal(fitted.text, oversized.text);
+assert.ok(fitted.links.some(link => link.type === 'caused_by' && link.target === 'cause-root'));
+assert.ok(!fitted.links.some(link => link.target === 'temporal-29'), '优先裁掉最后、最弱的 temporal 链接');
+assert.equal(parseMemoryMessage(formatUnitMessage(fitted, key), key).unit.metadata.linkPruned, fitted.metadata.linkPruned);
+console.log('✓ KOOK 4000 字符边界下保留正文/因果边，裁剪弱链接且可重建');

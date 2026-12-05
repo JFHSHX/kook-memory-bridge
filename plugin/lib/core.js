@@ -137,12 +137,39 @@ export function formatMemoryMessage(entry, text, key) {
   return `${header}\n${encryptBody(text, key)}`;
 }
 
+export const KOOK_UNIT_MESSAGE_LIMIT = 3900;
+
 export function formatUnitMessage(input, key) {
   const unit = normalizeUnit(input);
   const date = input.date || dateOf(unit.mentionedAt);
   const wire = `[${date}] ${normalizeTags(unit.tags).join(' ')}\n${encryptUnit(unit, key)}`;
-  if (wire.length > 7900) throw new Error(`单元加密后 ${wire.length} 字符超过 KOOK 传输预算，请缩小文本或 payload`);
+  if (wire.length > KOOK_UNIT_MESSAGE_LIMIT) throw new Error(`单元加密后 ${wire.length} 字符超过 KOOK 安全传输预算 ${KOOK_UNIT_MESSAGE_LIMIT}，请缩小文本或 payload`);
   return wire;
+}
+
+/** 自动记忆优先保留正文和因果边；仅按传输预算裁掉可重建的弱链接，并留下裁剪计数。 */
+export function fitUnitToKook(input, key) {
+  const original = normalizeUnit(input);
+  const rank = { temporal: 0, entity: 1, semantic: 2 };
+  const removable = original.links.map((link, index) => ({ index, rank: rank[link.type] }))
+    .filter(item => item.rank !== undefined)
+    .sort((a, b) => a.rank - b.rank || b.index - a.index);
+  const removed = new Set();
+  let lastError;
+  for (let count = 0; count <= removable.length; count++) {
+    if (count) removed.add(removable[count - 1].index);
+    const candidate = normalizeUnit({
+      ...original,
+      links: original.links.filter((link, index) => !removed.has(index)),
+      metadata: { ...original.metadata, ...(count ? { linkPruned: count } : {}) },
+    });
+    try { formatUnitMessage(candidate, key); return candidate; }
+    catch (error) {
+      if (!/安全传输预算/.test(String(error?.message || error))) throw error;
+      lastError = error;
+    }
+  }
+  throw lastError;
 }
 
 // 同时兼容早期“整条消息只有 kmb1 密文”的格式。
