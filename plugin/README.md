@@ -2,11 +2,12 @@
 
 KOOK 唯一事实源的 Hindsight 风格记忆引擎。日期与标签明文，正文 AES-256-GCM；本地 `index.jsonl` 与 `vectors.json` 都是可重建缓存。`kmb2` 保存 MemoryUnit、bank、文档、双时间轴、实体、链接与证据。
 
-## 工具（12）
+## 工具（14）
 
 - 基础：`kook_status` / `kook_retain` / `kook_recall` / `kook_rebuild`
 - 管理：`kook_bank` / `kook_edit` / `kook_forget` / `kook_pin`
 - Hindsight：`kook_reflect` / `kook_consolidate` / `kook_mental_model` / `kook_directive`
+- 运行时：`kook_pages` / `kook_http`
 
 retain 支持 `concise/verbose/custom/verbatim/chunks`；无 LLM 明确降级 chunks。recall 使用 TEMPR＋RRF，可选 local/OpenAI embedding 和 TEI/OpenAI rerank。reflect 无 LLM 时只返回分层证据。consolidation 无 LLM 时只做 append-only＋精确强化。
 
@@ -26,7 +27,7 @@ retain 支持 `concise/verbose/custom/verbatim/chunks`；无 LLM 明确降级 ch
 }
 ```
 
-可选：`embeddingProvider=local`、`embeddingBaseURL/Model/ApiKeyEnv`、`rerankerProvider=tei`、`rerankerBaseURL/Model/ApiKeyEnv`。`autoCapture=true` 且配置 LLM 后才会自动沉淀。
+可选：`embeddingProvider=local`、`embeddingBaseURL/Model/ApiKeyEnv`、`rerankerProvider=tei`、`rerankerBaseURL/Model/ApiKeyEnv`。`autoCapture=true` 且配置 LLM 后才会自动沉淀；`autoStartRuntime=true` 管理完整运行时生命周期，`autoConsolidate=true` 显式开启按需自动整合（默认关闭）。配置项与默认值见仓库 `README.md` 和 `docs/quality-optimization.md`。
 
 ## 安装、测试与 MCP
 

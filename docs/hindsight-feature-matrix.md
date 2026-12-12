@@ -5,7 +5,7 @@
 > 优先级：P0=先做/修正底座，P1=核心体验，P2=外部模型接入后增强，P3=不纳入零依赖近期范围。
 > 零依赖仅指 Node 18 标准库；LLM/embedding/reranker 可走 HTTP，但不能把“远程模型存在”写成“本地模型已复刻”。KOOK 仍是密文事实源，本地索引是缓存。
 
-## 〇、当前实施状态（2026-11-21，第三阶段后）
+## 〇、当前实施状态（2026-12-12，质量优化后）
 
 | 能力 | 状态与位置 |
 |---|---|
@@ -21,7 +21,8 @@
 | Defense | **已统一到 retain/edit**：46＋KOOK、Luhn/UUID/指纹；可选本地 prompt-injection heuristic，不冒充 cloud |
 | DSH / CLI / MCP / HTTP | **14 工具＋生命周期注入＋统一 CLI＋MCP stdio＋localhost HTTP**；完整上游 39 工具协议未声称对齐 |
 | pages | **文件后端已接 `kook_pages`**：Mental Model 生成 Markdown、原子写盘、安全路径读取、stale 后台刷新；不是上游完整 fs mount/admin UI |
-| 真实验证 | 全部离线测试＋真实 KOOK 主库/kmb2/bank/observation/directive/mental/local-vector；真实 OpenAI-compatible LLM、NVIDIA 8B embedding、HTTP 14 工具与三频道重建均通过 |
+| 自动记忆质量 | **已接并实弹**：turn/end 抓取、保守去噪、同文档幂等、KOOK 长度预算下弱链接裁剪；可选按阈值/间隔自动整合，失败保留 pending 并退避，raw facts 不改 |
+| 真实验证 | 全部离线测试＋真实 KOOK 主库/kmb2/bank/observation/directive/mental/local-vector；真实 OpenAI-compatible LLM、NVIDIA 8B embedding、HTTP 14 工具、三频道重建、自动抓取与按需整合均通过 |
 
 > 以下第一至三节保留第二轮前的差距基线和精确上游公式。“当前 KOOK 状态”列描述的是当时起点；最新完成度以本节和 [verification.md](verification.md) 为准。
 

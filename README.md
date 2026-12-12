@@ -1,6 +1,6 @@
 # kook-memory-bridge
 
-[English README](README.en.md) · [Hindsight 功能矩阵](docs/hindsight-feature-matrix.md) · [验证记录](docs/verification.md)
+[English README](README.en.md) · [Hindsight 功能矩阵](docs/hindsight-feature-matrix.md) · [验证记录](docs/verification.md) · [质量优化](docs/quality-optimization.md) · [交接说明](docs/handoff.md)
 
 KOOK 加密长期记忆引擎，复刻 [vectorize-io/hindsight](https://github.com/vectorize-io/hindsight) 的核心记忆循环。**KOOK 是唯一事实源，本地索引和向量都只是可重建缓存**；日期与标签明文，正文使用 AES-256-GCM。
 
@@ -10,6 +10,7 @@ KOOK 加密长期记忆引擎，复刻 [vectorize-io/hindsight](https://github.c
 - **数据模型**：bank、document/chunk、world/experience/observation/opinion、双时间轴、实体、temporal/semantic/entity/causal links、proof/source ids
 - **banks**：严格隔离；disposition、retain/observations/reflect mission、配置也存 KOOK 并可重建
 - **retain**：`concise / verbose / custom / verbatim / chunks`；无 LLM 时明确降级 chunks，长文档与实体/时间/语义链接
+- **自动质量**：turn/end 自动抓取、保守去噪、同文档幂等、完整会话指纹、KOOK 长度预算下弱链接裁剪；可选按阈值/间隔整合，失败保留 pending 并退避
 - **TEMPR**：BM25 关键词、可选 embedding 语义、时间窗与时间桶、语义种子的 link expansion、RRF(k=60)、三类乘法 boost、token 预算
 - **providers**：确定性 lexical-hash 回退、OpenAI-compatible embeddings、TEI/OpenAI-compatible rerank；故障回退 RRF
 - **观察与反思**：append-only/精确强化、LLM create/update/delete/skip、scope 隔离、证据与历史保留；reflect-agent 多轮检索、真实 id 校验、decision model 与 evidence-only 降级
@@ -78,7 +79,9 @@ dsh plugin --profile web add ~/.dsh/dsh-go/plugins/kook-memory-bridge
 
 设置 `autoStartRuntime=true` 后，DSH 启动会自动启动完整 KOOK 运行时（Mental Model 调度、Knowledge Pages 与可选自动整合），引擎停止时自动清理；无需再手动运行 standalone daemon。
 
-自动抓取会保守过滤续聊词和独立重启状态，空抽取结果直接跳过，并对同文档、同事发时间的完全重复做幂等处理；跨文档同文、版本号、实体和否定变化不会激进合并。`autoConsolidate=true` 可开启按需自动整合（默认关闭），复用 `kook_consolidate` 且不改写 raw facts；阈值、最小间隔和退避分别由 `autoConsolidateThreshold`（10）、`autoConsolidateIntervalMs`（21600000）、`autoConsolidateBackoffMs`（60000）与 `autoConsolidateMaxBackoffMs`（3600000）控制。
+自动抓取会保守过滤续聊词和独立重启状态，空抽取结果直接跳过，并对同文档、同事发时间的完全重复做幂等处理；跨文档同文、版本号、实体和否定变化不会激进合并。按真实 KOOK 4000 字符边界设置 3900 安全预算；仅自动抓取在超限时按 temporal→entity→semantic 顺序裁剪可重建弱链接，正文与因果边保留，手动 retain 仍严格报错。
+
+`autoConsolidate=true` 可开启按需自动整合（默认关闭），复用 `kook_consolidate` 且不改写 raw facts；阈值、最小间隔和退避分别由 `autoConsolidateThreshold`（10）、`autoConsolidateIntervalMs`（21600000）、`autoConsolidateBackoffMs`（60000）与 `autoConsolidateMaxBackoffMs`（3600000）控制。状态写入 `auto-consolidation-state.json`，失败不影响 retain/recall。
 
 ## v0.4.0 第二阶段能力
 
@@ -114,7 +117,7 @@ node cli.js rebuild
 node plugin/bin/mcp-stdio.js
 ```
 
-MCP 支持 `initialize`、`ping`、`tools/list`、`tools/call`，直接复用同一组 12 个 DSH 工具。
+MCP 支持 `initialize`、`ping`、`tools/list`、`tools/call`，直接复用同一组 14 个 DSH 工具。
 
 ## 验证
 
@@ -123,11 +126,11 @@ npm test                 # 根 mock e2e + CLI + 插件全部测试
 cd plugin && npm test   # 单元、公式、闭环、MCP、KOOK mock
 ```
 
-真实 KOOK 已验证：缓存删除恢复、富字段与 bank config 重建、append-only 观察、proof 强化、directives、mental model stale、显式 local embedding。生成式 LLM 路径使用 mock；本机未配置 LLM 时以真实 KOOK 的证据模式验收。详见 [验证记录](docs/verification.md)。
+真实 KOOK 已验证：缓存重建、三频道路由、真实 LLM/embedding、reflect、Mental Model、自动抓取与按需整合。2026-12-06 验收中，低价值输入写入数为 0，有效事实写入并可由语义和关键词召回；自动整合创建 27 条 observations，raw facts 保持不变。详见 [验证记录](docs/verification.md) 与 [质量优化记录](docs/quality-optimization.md)。
 
 ## 与完整 Hindsight 的边界
 
-不包含 PostgreSQL/Oracle、分布式队列、多租户、神经本地模型、完整 reflect agent loop/decision model、全量 39 工具 MCP/HTTP、pages/fs mount、附件多模态、完整 consolidation 状态机和定时刷新。时间解析是明确子集；关键词与图扩展是零依赖近似，不声称检索质量或 benchmark 对齐。完整对照见 [功能矩阵](docs/hindsight-feature-matrix.md)。
+不包含 PostgreSQL/Oracle、分布式队列、多租户、本地神经 embedding、上游全部 39 工具与所有传输、完整 fs mount/admin UI、附件多模态。reflect、consolidation 与调度器是本项目的零依赖实现，不逐行覆盖上游所有 provider/structured-output 变体；时间解析与检索也是明确子集，不声称 benchmark 对齐。完整对照见 [功能矩阵](docs/hindsight-feature-matrix.md)。
 
 ## License
 

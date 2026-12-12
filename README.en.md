@@ -69,13 +69,15 @@ Provider options:
 
 ## Tools
 
-`kook_status`, `kook_retain`, `kook_recall`, `kook_rebuild`, `kook_bank`, `kook_forget`, `kook_edit`, `kook_pin`, `kook_reflect`, `kook_consolidate`, `kook_mental_model`, `kook_directive`.
+`kook_status`, `kook_retain`, `kook_recall`, `kook_rebuild`, `kook_bank`, `kook_forget`, `kook_edit`, `kook_pin`, `kook_reflect`, `kook_consolidate`, `kook_mental_model`, `kook_directive`, `kook_pages`, `kook_http`.
 
 ```bash
 dsh plugin --profile web add ~/.dsh/dsh-go/plugins/kook-memory-bridge
 ```
 
-Restart the engine after code changes. `autoCapture` is opt-in and also requires an LLM. Set `autoCaptureFactType=experience` to route automatic captures to the `exp` channel; otherwise they go to the main channel. Empty extraction results and a narrow set of transient status messages are skipped; retries are idempotent only within the same document and occurrence window. Cross-document repetitions, version numbers, entity whitespace and negation changes are preserved for consolidation.
+Restart the engine after code changes. `autoCapture` is opt-in and also requires an LLM. It extracts at `turn/end`, with `turn-stopping` retained as a compatibility trigger. Set `autoCaptureFactType=experience` to route automatic captures to the `exp` channel; otherwise they go to the main channel. Empty extraction results and a narrow set of transient status messages are skipped; retries are idempotent only within the same document and occurrence window. Cross-document repetitions, version numbers, entity whitespace and negation changes are preserved for consolidation.
+
+The wire budget is 3900 characters against KOOK's approximately 4000-character limit. Automatic capture alone may prune reconstructible temporal, entity, then semantic links when over budget; body text and causal edges are preserved. Manual retain remains strict and reports an error instead.
 
 Set `autoStartRuntime=true` to manage the full runtime lifecycle. `autoConsolidate=true` explicitly enables on-demand consolidation (off by default), using the existing `kook_consolidate` path without rewriting raw facts. Configure `autoConsolidateThreshold` (10), `autoConsolidateIntervalMs` (21600000), `autoConsolidateBackoffMs` (60000), and `autoConsolidateMaxBackoffMs` (3600000).
 
@@ -112,7 +114,7 @@ node cli.js rebuild
 node plugin/bin/mcp-stdio.js
 ```
 
-MCP supports `initialize`, `ping`, `tools/list`, and `tools/call` over stdio, using the same 12 tool definitions as DSH.
+MCP supports `initialize`, `ping`, `tools/list`, and `tools/call` over stdio, using the same 14 tool definitions as DSH.
 
 ## Verification and limits
 
@@ -121,9 +123,9 @@ npm test
 cd plugin && npm test
 ```
 
-Real KOOK tests cover cache deletion/rebuild, rich-unit and bank-config persistence, append-only observations, proof strengthening, directives, mental-model staleness and local embeddings. Generative LLM paths are covered by mocks; evidence-only behavior is used for real KOOK validation when no LLM is configured. See [verification](docs/verification.md).
+Real KOOK tests cover cache rebuilds, three-channel routing, real LLM/embeddings, reflect, mental models, automatic capture and on-demand consolidation. In the 2026-12-06 validation, low-value input wrote zero memories; a useful project fact was stored and recalled through semantic and keyword arms. Automatic consolidation created 27 observations without changing raw facts. See [verification](docs/verification.md) and the [quality log](docs/quality-optimization.md).
 
-Not implemented: PostgreSQL/Oracle, distributed queues, multi-tenancy, local neural models, the full reflect agent loop/decision model, all 39 MCP tools or HTTP transport, pages/fs mount, multimodal attachments, the complete consolidation state machine and scheduled refreshes. Temporal parsing and zero-dependency retrieval are explicit subsets; no benchmark parity is claimed.
+Not implemented: PostgreSQL/Oracle, distributed queues, multi-tenancy, local neural embeddings, every upstream tool/transport, full fs mount/admin UI, or multimodal attachments. Reflect, consolidation and scheduling are zero-dependency implementations rather than line-by-line ports of every upstream provider/structured-output variant. Temporal parsing and retrieval are explicit subsets; no benchmark parity is claimed.
 
 ## License
 

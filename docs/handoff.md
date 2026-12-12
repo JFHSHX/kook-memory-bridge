@@ -28,7 +28,7 @@ node standalone/index.mjs --once dry-run
 node standalone/http.mjs
 ```
 
-真实验收还验证了 HTTP 14 工具、真实 reflect、consolidation committed、三频道 `195/0` 重建。临时验收脚本不进入仓库，也不保留测试记忆。
+真实验收还验证了 HTTP 14 工具、真实 reflect、consolidation committed、三频道 `195/0` 重建，以及自动抓取和按需自动整合。临时验收脚本不进入仓库；少量真实项目进展保留为 `#auto-capture` 记忆，旧低价值记忆不静默删除。
 
 ## 配置提醒
 
@@ -47,6 +47,6 @@ node standalone/http.mjs
 
 ## 后续建议
 
-1. 部署质量优化后观察真实 auto_capture 的 quality 计数与 auto_consolidation 状态。
+1. 持续观察真实 auto_capture 的 quality 计数与 auto_consolidation 状态；本轮部署和真实 KOOK 验收已完成。
 2. 旧低价值记忆只列候选，取得用户确认后再清理；不静默删除 raw facts。
 3. 非必要的上游基础设施、完整 39 工具与 admin UI 不作为当前质量目标。

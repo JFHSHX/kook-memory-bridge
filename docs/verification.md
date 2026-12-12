@@ -16,6 +16,8 @@
 - append-only→精确强化→LLM 纠正保历史→reflect→mental model 完整闭环
 - DSH 14 工具注册、生命周期注入去重、长文档 chunks、mock concise
 - reflect-agent 多轮检索、decision model 真实 id 校验、Knowledge Pages 原子生成、consolidation 状态机与锁、HTTP 鉴权与通用执行、cron/dry-run
+- 自动抓取去噪、完整会话幂等、KOOK 首次失败重试、KOOK 传输预算与弱链接裁剪
+- 自动整合阈值/间隔/退避、生产 wiring、跨 bank 单飞、死锁接管、模型 fact/observation id 与证据覆盖校验
 - MCP handler 与真实 stdio 子进程
 
 ## 真实 KOOK 实弹
@@ -44,3 +46,12 @@
 - `kook_consolidate` 返回 `state=committed`；失败状态持久化并可恢复。
 - 三频道 `文字频道/mental/exp` 路由实测通过；跨频道重建 `imported=195, failed=0`。
 - embedding 上游拒绝时按预期回退关键词/RRF，reflect 不被单条拒绝拖垮。
+
+## 2026-12-06 自动记忆质量真实验收
+
+- 直接加载部署目录，以真实 OpenAI-compatible LLM、embedding 与 KOOK 执行，不仅依赖 mock。
+- 低价值输入“继续”返回 `count=0`、`quality.empty=1`；宿主重启后的“已重启”同样得到 `extracted=0`、`persisted=0`。
+- 有效项目事实返回 `count=1`、`degraded=null`；超长密文自动裁剪 7 条可重建弱链接，正文与因果边保留。该事实随后由 semantic 与 keyword 两个检索臂共同召回。
+- 真实自动整合前两次分别遇到空 `decisions` 和伪造 fact id，均拒绝写入并保留 `pending=2`；有界纠正后第三次成功，`pending=0`、`created=27`、`skipped=12`、`updated=0`、`deleted=0`，raw facts 未修改。
+- 重启后 `autoStartRuntime=true`，Knowledge Pages 正常运行且 `lastError=null`；自动整合状态可读、连续失败数为 0。
+- 根仓库与插件全量测试通过。相关实现和提交范围见 [质量优化记录](quality-optimization.md)。
