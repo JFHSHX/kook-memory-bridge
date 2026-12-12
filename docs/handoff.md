@@ -15,6 +15,8 @@
 5. `standalone/cron.mjs`、`standalone/scheduler-core.mjs`：每模型 cron、最小间隔、after-consolidation、dry-run 和动态 next-run。
 6. `plugin/lib/capture-quality.js`：保守去噪、同文档幂等和完整会话指纹。
 7. `plugin/lib/auto-consolidation.js`：按实际新增计数、阈值触发、失败退避和可观测状态。
+8. `plugin/lib/injection-quality.js`：自动注入最终质量门槛、证据去重和匿名合成指标。
+9. `plugin/lib/search.js` 与 `plugin/lib/index.js`：缓存优先混合注入、3.5 秒超时降级、后台单飞向量预热和无原文诊断。
 
 ## 验证命令
 
@@ -38,6 +40,7 @@ node standalone/http.mjs
 - `llmDisableThinking=true` 用于推理模型；慢速 embedding 可调整 `embeddingTimeoutMs`；Mental Model 单次请求超时可调整 `mentalModelTimeoutMs`（默认 120000）。
 - `autoCapture=true` 开启 turn-stopping 自动沉淀；`autoCaptureFactType=experience` 让自动写入进入 `exp` 频道，默认 world 进主频道。
 - `autoConsolidate=true` 显式开启按需自动整合（默认关闭）；阈值默认 10、最小间隔 6 小时，失败保留 pending 并指数退避。详见 `docs/quality-optimization.md`。
+- 自动注入默认 `injectionCandidateLimit=30`、`injectionTimeoutMs=3500`；`retrievalTagAllowlist` 限制模型生成的明文分事实标签，默认仅通用主题，不批量回填历史 tags。
 
 ## 未完成边界
 

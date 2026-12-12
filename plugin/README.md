@@ -9,7 +9,7 @@ KOOK 唯一事实源的 Hindsight 风格记忆引擎。日期与标签明文，�
 - Hindsight：`kook_reflect` / `kook_consolidate` / `kook_mental_model` / `kook_directive`
 - 运行时：`kook_pages` / `kook_http`
 
-retain 支持 `concise/verbose/custom/verbatim/chunks`；无 LLM 明确降级 chunks。recall 使用 TEMPR＋RRF，可选 local/OpenAI embedding 和 TEI/OpenAI rerank。reflect 无 LLM 时只返回分层证据。consolidation 无 LLM 时只做 append-only＋精确强化。
+retain 支持 `concise/verbose/custom/verbatim/chunks`；无 LLM 明确降级 chunks。recall 使用 TEMPR＋受控标签辅助＋RRF，可选 local/OpenAI embedding 和 TEI/OpenAI rerank。自动注入复用缓存向量，带最终相关性门槛、同源去重、3.5 秒超时降级与后台预热；无答案可零注入。reflect 无 LLM 时只返回分层证据。consolidation 无 LLM 时只做 append-only＋精确强化。
 
 ## 配置
 
@@ -27,7 +27,7 @@ retain 支持 `concise/verbose/custom/verbatim/chunks`；无 LLM 明确降级 ch
 }
 ```
 
-可选：`embeddingProvider=local`、`embeddingBaseURL/Model/ApiKeyEnv`、`rerankerProvider=tei`、`rerankerBaseURL/Model/ApiKeyEnv`。`autoCapture=true` 且配置 LLM 后才会自动沉淀；`autoStartRuntime=true` 管理完整运行时生命周期，`autoConsolidate=true` 显式开启按需自动整合（默认关闭）。配置项与默认值见仓库 `README.md` 和 `docs/quality-optimization.md`。
+可选：`embeddingProvider=local`、`embeddingBaseURL/Model/ApiKeyEnv`、`rerankerProvider=tei`、`rerankerBaseURL/Model/ApiKeyEnv`。自动注入候选/超时可由 `injectionCandidateLimit=30`、`injectionTimeoutMs=3500` 调整；分事实标签只从 `retrievalTagAllowlist` 选择，默认仅通用 `#topic/*`，明文标签禁止私密实体。`autoCapture=true` 且配置 LLM 后才会自动沉淀；`autoStartRuntime=true` 管理完整运行时生命周期，`autoConsolidate=true` 显式开启按需自动整合（默认关闭）。配置项与默认值见仓库 `README.md` 和 `docs/quality-optimization.md`。
 
 ## 安装、测试与 MCP
 

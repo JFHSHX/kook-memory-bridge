@@ -11,7 +11,8 @@ KOOK 加密长期记忆引擎，复刻 [vectorize-io/hindsight](https://github.c
 - **banks**：严格隔离；disposition、retain/observations/reflect mission、配置也存 KOOK 并可重建
 - **retain**：`concise / verbose / custom / verbatim / chunks`；无 LLM 时明确降级 chunks，长文档与实体/时间/语义链接
 - **自动质量**：turn/end 自动抓取、保守去噪、同文档幂等、完整会话指纹、KOOK 长度预算下弱链接裁剪；可选按阈值/间隔整合，失败保留 pending 并退避
-- **TEMPR**：BM25 关键词、可选 embedding 语义、时间窗与时间桶、语义种子的 link expansion、RRF(k=60)、三类乘法 boost、token 预算
+- **TEMPR**：BM25 关键词、可选 embedding 语义、受控标签辅助、时间窗与时间桶、语义种子的 link expansion、RRF(k=60)、三类乘法 boost、token 预算
+- **自动注入**：缓存优先混合检索、最终相关性门槛、同源证据去重、无答案空注入、3.5 秒超时降级与后台向量预热
 - **providers**：确定性 lexical-hash 回退、OpenAI-compatible embeddings、TEI/OpenAI-compatible rerank；故障回退 RRF
 - **观察与反思**：append-only/精确强化、LLM create/update/delete/skip、scope 隔离、证据与历史保留；reflect-agent 多轮检索、真实 id 校验、decision model 与 evidence-only 降级
 - **mental models**：scoped stale、watermark、full/delta、未变块保留、最多 5 个证据 ID、2 条历史预览、分块存储、独立 cron、min interval、after-consolidation 与 dry-run
@@ -82,6 +83,10 @@ dsh plugin --profile web add ~/.dsh/dsh-go/plugins/kook-memory-bridge
 自动抓取会保守过滤续聊词和独立重启状态，空抽取结果直接跳过，并对同文档、同事发时间的完全重复做幂等处理；跨文档同文、版本号、实体和否定变化不会激进合并。按真实 KOOK 4000 字符边界设置 3900 安全预算；仅自动抓取在超限时按 temporal→entity→semantic 顺序裁剪可重建弱链接，正文与因果边保留，手动 retain 仍严格报错。
 
 `autoConsolidate=true` 可开启按需自动整合（默认关闭），复用 `kook_consolidate` 且不改写 raw facts；阈值、最小间隔和退避分别由 `autoConsolidateThreshold`（10）、`autoConsolidateIntervalMs`（21600000）、`autoConsolidateBackoffMs`（60000）与 `autoConsolidateMaxBackoffMs`（3600000）控制。状态写入 `auto-consolidation-state.json`，失败不影响 retain/recall。
+
+自动注入默认最多 3 条、900 tokens、30 个候选，整体搜索预算为 `injectionTimeoutMs=3500`。它只使用已有向量缓存，缺失时在后台单飞预热；超时或 provider 故障会降级为关键词＋标签检索。语义/BM25/reranker 还须通过最终质量门槛，同源 raw fact/observation 只展示一份；证据不足允许零注入。诊断只记录 ID、数值和降级状态，不记录原始问题或正文。
+
+事实抽取可为每条记忆添加最多 3 个受控检索标签，默认只允许通用 `#topic/*`；`retrievalTagAllowlist` 可显式加入 `#project/*`。标签在 KOOK 消息头明文显示，不得写入人名、地址、组织或私密项目细节；用户显式传入的全局 tags 不被该允许列表改写。查询中的显式 `#tag` 和 `kook_recall` 的 `tag` 参数执行严格过滤，普通中文/英文标签别名只辅助排序，不能单独触发注入。
 
 ## v0.4.0 第二阶段能力
 

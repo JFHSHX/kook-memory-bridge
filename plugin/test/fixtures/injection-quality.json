@@ -1,0 +1,424 @@
+{
+  "version": 1,
+  "description": "匿名合成记忆注入评估集；不含真实用户或KOOK数据。",
+  "entries": [
+    {
+      "id": "m-retrieval",
+      "kind": "memory",
+      "bank": "default",
+      "factType": "world",
+      "text": "KOOK 记忆桥项目决定让自动注入使用 BM25、向量语义和时间检索的混合管线。",
+      "tags": [
+        "#fact",
+        "#project/kook-memory-bridge",
+        "#topic/retrieval"
+      ],
+      "mentionedAt": "2026-12-01T08:00:00Z",
+      "ts": 1764633600000,
+      "entities": [],
+      "links": []
+    },
+    {
+      "id": "o-retrieval",
+      "kind": "observation",
+      "bank": "default",
+      "factType": "observation",
+      "text": "自动记忆注入采用混合检索，以提高相关召回。",
+      "tags": [
+        "#observation",
+        "#project/kook-memory-bridge",
+        "#topic/retrieval"
+      ],
+      "sourceMemoryIds": [
+        "m-retrieval"
+      ],
+      "mentionedAt": "2026-12-02T08:00:00Z",
+      "ts": 1764720000000,
+      "entities": [],
+      "links": []
+    },
+    {
+      "id": "m-empty",
+      "kind": "memory",
+      "bank": "default",
+      "factType": "world",
+      "text": "自动注入允许没有相关记忆时返回空结果，不应凑满三条。",
+      "tags": [
+        "#fact",
+        "#topic/relevance"
+      ],
+      "mentionedAt": "2026-12-01T09:00:00Z",
+      "ts": 1764637200000,
+      "entities": [],
+      "links": []
+    },
+    {
+      "id": "m-dedup",
+      "kind": "memory",
+      "bank": "default",
+      "factType": "world",
+      "text": "同源 observation 与原始 memory 在注入时按 sourceMemoryIds 去重，raw facts 不修改。",
+      "tags": [
+        "#fact",
+        "#topic/dedup"
+      ],
+      "mentionedAt": "2026-12-01T10:00:00Z",
+      "ts": 1764640800000,
+      "entities": [],
+      "links": []
+    },
+    {
+      "id": "m-language",
+      "kind": "memory",
+      "bank": "default",
+      "factType": "world",
+      "text": "用户偏好助手使用简体中文，技术标识保留英文。",
+      "tags": [
+        "#fact",
+        "#topic/preference"
+      ],
+      "mentionedAt": "2026-11-20T08:00:00Z",
+      "ts": 1763625600000,
+      "entities": [],
+      "links": []
+    },
+    {
+      "id": "m-frontend",
+      "kind": "memory",
+      "bank": "default",
+      "factType": "world",
+      "text": "旧项目前端技术栈从 Vue 迁移到 React 的决定仅用于合成测试。",
+      "tags": [
+        "#fact",
+        "#project/frontend"
+      ],
+      "mentionedAt": "2026-11-21T08:00:00Z",
+      "ts": 1763712000000,
+      "entities": [],
+      "links": []
+    },
+    {
+      "id": "m-deploy",
+      "kind": "memory",
+      "bank": "default",
+      "factType": "experience",
+      "text": "部署环境是 Android 手机上的 Ubuntu proot，插件测试使用 npm test。",
+      "tags": [
+        "#exp",
+        "#project/deployment"
+      ],
+      "mentionedAt": "2026-11-22T08:00:00Z",
+      "ts": 1763798400000,
+      "entities": [],
+      "links": []
+    },
+    {
+      "id": "m-embedding",
+      "kind": "memory",
+      "bank": "default",
+      "factType": "world",
+      "text": "远程 embedding 超时需要回退关键词检索，不能阻塞用户对话。",
+      "tags": [
+        "#fact",
+        "#topic/embedding"
+      ],
+      "mentionedAt": "2026-11-23T08:00:00Z",
+      "ts": 1763884800000,
+      "entities": [],
+      "links": []
+    },
+    {
+      "id": "m-tags",
+      "kind": "memory",
+      "bank": "default",
+      "factType": "world",
+      "text": "标签是 KOOK 消息头明文元数据，只能记录非敏感主题，私密实体放在加密正文。",
+      "tags": [
+        "#fact",
+        "#topic/tags"
+      ],
+      "mentionedAt": "2026-11-24T08:00:00Z",
+      "ts": 1763971200000,
+      "entities": [],
+      "links": []
+    },
+    {
+      "id": "m-weather",
+      "kind": "memory",
+      "bank": "default",
+      "factType": "world",
+      "text": "上周深圳有持续降雨，出门需要携带雨具。",
+      "tags": [
+        "#fact",
+        "#topic/weather"
+      ],
+      "mentionedAt": "2026-11-25T08:00:00Z",
+      "ts": 1764057600000,
+      "entities": [],
+      "links": []
+    },
+    {
+      "id": "m-cooking",
+      "kind": "memory",
+      "bank": "default",
+      "factType": "world",
+      "text": "番茄炒蛋先炒蛋再盛出，随后炒番茄并混合调味。",
+      "tags": [
+        "#fact",
+        "#topic/cooking"
+      ],
+      "mentionedAt": "2026-11-26T08:00:00Z",
+      "ts": 1764144000000,
+      "entities": [],
+      "links": []
+    },
+    {
+      "id": "m-video",
+      "kind": "memory",
+      "bank": "default",
+      "factType": "world",
+      "text": "合成样例记录某视频模型支持文本生成短视频。",
+      "tags": [
+        "#fact",
+        "#topic/video"
+      ],
+      "mentionedAt": "2026-11-27T08:00:00Z",
+      "ts": 1764230400000,
+      "entities": [],
+      "links": []
+    }
+  ],
+  "queries": [
+    {
+      "id": "r01",
+      "query": "记忆注入怎样使用混合检索？",
+      "relevant": [
+        "m-retrieval",
+        "o-retrieval"
+      ]
+    },
+    {
+      "id": "r02",
+      "query": "BM25 和向量语义如何组合？",
+      "relevant": [
+        "m-retrieval",
+        "o-retrieval"
+      ]
+    },
+    {
+      "id": "r03",
+      "query": "没有答案时应该返回几条记忆？",
+      "relevant": [
+        "m-empty"
+      ]
+    },
+    {
+      "id": "r04",
+      "query": "避免为了凑数返回三条",
+      "relevant": [
+        "m-empty"
+      ]
+    },
+    {
+      "id": "r05",
+      "query": "重复 observation 怎么去掉？",
+      "relevant": [
+        "m-dedup"
+      ]
+    },
+    {
+      "id": "r06",
+      "query": "sourceMemoryIds 注入去重",
+      "relevant": [
+        "m-dedup"
+      ]
+    },
+    {
+      "id": "r07",
+      "query": "用户偏好什么回复语言？",
+      "relevant": [
+        "m-language"
+      ]
+    },
+    {
+      "id": "r08",
+      "query": "简体中文与英文技术标识的偏好",
+      "relevant": [
+        "m-language"
+      ]
+    },
+    {
+      "id": "r09",
+      "query": "前端为什么改用 React？",
+      "relevant": [
+        "m-frontend"
+      ]
+    },
+    {
+      "id": "r10",
+      "query": "Vue 迁移决定",
+      "relevant": [
+        "m-frontend"
+      ]
+    },
+    {
+      "id": "r11",
+      "query": "proot 环境怎么跑插件测试？",
+      "relevant": [
+        "m-deploy"
+      ]
+    },
+    {
+      "id": "r12",
+      "query": "Android Ubuntu 上用什么测试命令？",
+      "relevant": [
+        "m-deploy"
+      ]
+    },
+    {
+      "id": "r13",
+      "query": "嵌入服务超时怎么办？",
+      "relevant": [
+        "m-embedding"
+      ]
+    },
+    {
+      "id": "r14",
+      "query": "embedding 回退关键词检索",
+      "relevant": [
+        "m-embedding"
+      ]
+    },
+    {
+      "id": "r15",
+      "query": "标签里能不能放私密实体？",
+      "relevant": [
+        "m-tags"
+      ]
+    },
+    {
+      "id": "r16",
+      "query": "KOOK 明文元数据如何保护隐私？",
+      "relevant": [
+        "m-tags"
+      ]
+    },
+    {
+      "id": "r17",
+      "query": "上周深圳天气怎样？",
+      "relevant": [
+        "m-weather"
+      ]
+    },
+    {
+      "id": "r18",
+      "query": "降雨时出门要带什么？",
+      "relevant": [
+        "m-weather"
+      ]
+    },
+    {
+      "id": "r19",
+      "query": "番茄炒蛋怎么做？",
+      "relevant": [
+        "m-cooking"
+      ]
+    },
+    {
+      "id": "r20",
+      "query": "炒蛋和番茄的先后顺序",
+      "relevant": [
+        "m-cooking"
+      ]
+    },
+    {
+      "id": "r21",
+      "query": "视频模型支持什么能力？",
+      "relevant": [
+        "m-video"
+      ]
+    },
+    {
+      "id": "r22",
+      "query": "文本生成短视频",
+      "relevant": [
+        "m-video"
+      ]
+    },
+    {
+      "id": "r23",
+      "query": "#topic/retrieval",
+      "relevant": [
+        "m-retrieval",
+        "o-retrieval"
+      ]
+    },
+    {
+      "id": "r24",
+      "query": "#project/frontend 技术决定",
+      "relevant": [
+        "m-frontend"
+      ]
+    },
+    {
+      "id": "n01",
+      "query": "如何制作冷萃咖啡？",
+      "relevant": []
+    },
+    {
+      "id": "n02",
+      "query": "银河系中心黑洞质量是多少？",
+      "relevant": []
+    },
+    {
+      "id": "n03",
+      "query": "请推荐一本悬疑小说",
+      "relevant": []
+    },
+    {
+      "id": "n04",
+      "query": "怎样更换自行车轮胎？",
+      "relevant": []
+    },
+    {
+      "id": "n05",
+      "query": "最近有什么进展",
+      "relevant": []
+    },
+    {
+      "id": "n06",
+      "query": "今天",
+      "relevant": []
+    },
+    {
+      "id": "n07",
+      "query": "如何修复 Kubernetes OOMKilled？",
+      "relevant": []
+    },
+    {
+      "id": "n08",
+      "query": "帮我规划东京三日游",
+      "relevant": []
+    },
+    {
+      "id": "n09",
+      "query": "MySQL 索引为什么失效？",
+      "relevant": []
+    },
+    {
+      "id": "n10",
+      "query": "讲一个关于机器人的故事",
+      "relevant": []
+    },
+    {
+      "id": "n11",
+      "query": "现在股价是多少？",
+      "relevant": []
+    },
+    {
+      "id": "n12",
+      "query": "如何学习西班牙语发音？",
+      "relevant": []
+    }
+  ]
+}

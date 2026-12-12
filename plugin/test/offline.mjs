@@ -141,7 +141,7 @@ assert.equal(messages.get(card.msgId).content, '👤 测试画像卡：偏好中
 assert.ok(pins.has(card.msgId));
 console.log('✓ 记忆 pin/unpin + 明文画像卡');
 
-const injection = __internals.buildInjection(dataDir, '简体中文');
+const injection = await __internals.buildInjection(dataDir, '简体中文');
 assert.ok(injection.includes('测试画像卡'));
 assert.ok(injection.includes('正文已改'));
 ctx.handlers['agent/session-start']({ agent: { session: { header: { id: 's1' } } } });

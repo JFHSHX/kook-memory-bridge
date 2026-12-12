@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {
   tokenize, bm25Rank, semanticRank, parseTemporalQuery, temporalRank,
   linkExpansionRank, rrfFusion, rrfFallbackScore, applyBoosts, packBudget,
-  searchMemories, propagateTemporal,
+  searchMemories, propagateTemporal, tagRank, explicitTags,
 } from '../lib/retrieval.js';
 
 const now = Date.parse('2026-11-15T12:00:00Z');
@@ -96,3 +96,18 @@ const noSemantic = searchMemories(all, 'React', { now, limit: 5 });
 assert.ok(noSemantic.disabledArms.includes('semantic'));
 assert.ok(noSemantic.disabledArms.includes('graph'));
 console.log('✓ searchMemories 四臂融合/严格 bank/未配置臂显式 disabled');
+
+const tagged = [
+  e('tag-hit', '中文正文没有英文主题词', { tags: ['#fact', '#topic/embedding'] }),
+  e('tag-miss', '相同中文正文没有英文主题词', { tags: ['#fact', '#topic/deployment'] }),
+];
+assert.deepEqual(explicitTags('只看 #Topic/Embedding'), ['topic/embedding']);
+assert.equal(tagRank(tagged, '向量')[0].id, 'tag-hit');
+const tagArm = searchMemories(tagged, '向量', { now, limit: 5 });
+assert.equal(tagArm.armStats.tag, 1);
+const explicitTag = searchMemories(tagged, '#topic/embedding', { now, limit: 5 });
+assert.deepEqual(explicitTag.requiredTags, ['topic/embedding']);
+assert.deepEqual(explicitTag.results.map(x => x.id), ['tag-hit']);
+const argumentTag = searchMemories(tagged, '', { now, tags: ['#topic/deployment'], limit: 5 });
+assert.deepEqual(argumentTag.results.map(x => x.id), ['tag-miss']);
+console.log('✓ 标签别名辅助臂/查询与参数显式标签严格过滤');

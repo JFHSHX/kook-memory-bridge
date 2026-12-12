@@ -10,7 +10,8 @@
 - MemoryUnit/kmb1/kmb2、双时间轴、实体/链接、payload
 - bank 隔离、bank config、文档 hash/切块、directives
 - Defense 46＋1 类：CJK、特定前缀、GitHub 家族、支付、PEM/JWT/DB、Luhn/UUID、block/allow/policy
-- TEMPR：BM25、cosine、时间窗/时间桶/传播、link expansion、RRF 数值、乘法 boost、预算
+- TEMPR：BM25、cosine、受控标签辅助/显式过滤、时间窗/时间桶/传播、link expansion、RRF 数值、乘法 boost、预算
+- 自动注入：冷/暖向量缓存、超时降级、最终质量门槛、同源证据去重、无答案拒识、诊断隐私；36 条匿名合成查询的基线/优化对照
 - lexical-hash、OpenAI embeddings、向量缓存、TEI rerank、故障 RRF 回退
 - LLM JSON/客户端/抽取/observation/reflect 引用校验
 - append-only→精确强化→LLM 纠正保历史→reflect→mental model 完整闭环
@@ -55,3 +56,18 @@
 - 真实自动整合前两次分别遇到空 `decisions` 和伪造 fact id，均拒绝写入并保留 `pending=2`；有界纠正后第三次成功，`pending=0`、`created=27`、`skipped=12`、`updated=0`、`deleted=0`，raw facts 未修改。
 - 重启后 `autoStartRuntime=true`，Knowledge Pages 正常运行且 `lastError=null`；自动整合状态可读、连续失败数为 0。
 - 根仓库与插件全量测试通过。相关实现和提交范围见 [质量优化记录](quality-optimization.md)。
+
+## 2026-12-12 自动注入质量离线验收
+
+- 36 条匿名合成查询中，Turn Hit@3=1 保持不变，Precision@3 从 0.5652 提升到 1，同源重复 4→0，12 条无答案查询均未误注入。
+- 冷缓存先降级并后台预热，暖缓存可进入语义臂；远程 embedding 超时和 HTTP 500 均有界回退，诊断不保存原始查询/正文。
+- 该合成集不是 LongMemEval/LoCoMo，也不是用户真实流量；不能把此 Precision@3 当作线上命中率。真实部署复核单独记录。
+
+## 2026-12-12 自动注入真实缓存复核
+
+- 使用真实 OpenAI-compatible embedding、真实索引和源码执行定向回归，不修改记忆正文；只记录命中 ID、数量和耗时。
+- 相关优化问题返回 1 条预期记忆 `09262c44-c6ad-4b2d-86ff-e1971ce3ed8e`，原因 `semantic`，耗时 2326ms，无降级；无关的火星烹饪问题返回 0 条，耗时 1859ms，无降级。
+- 低价值“继续”返回 0 条，原因 `low-value-prompt`，耗时 2ms。远程重试在自动注入中禁用，整体预算为 3500ms。
+- 同步部署目录后直接加载部署副本复验，三条数量仍分别为 1/0/0；该轮两个远程查询耗时 3950ms/3742ms，触发 `timeout` 后由关键词降级保持正确取舍，“继续”仍为 2ms。
+- 这些定向样本只证明所列问题已修复，不代表真实流量 Precision/Recall；远程网络波动时，3500ms 预算保证有界降级，但不保证语义臂每轮都完成。
+- 2026-12-12 重启后的宿主真实 pre-step 已出现新版诊断字段：“已重启”被 `low-value-prompt` 拦截，`durationMs=2`、`candidates=0`、`returned=0`，对应 `inject_unchanged chars=0`，确认当前宿主已加载部署副本。

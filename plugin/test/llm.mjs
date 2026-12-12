@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { extractJson, createLLMClient, buildFactExtractionPrompt, parseExtractedFacts, buildObservationReconcilePrompt, parseObservationDecisions, completeObservationDecisions, buildMentalModelDeltaPrompt, buildReflectPrompt, validateCitations, reflect } from '../lib/llm.js';
+import { extractJson, createLLMClient, buildFactExtractionPrompt, parseExtractedFacts, buildObservationReconcilePrompt, parseObservationDecisions, completeObservationDecisions, buildMentalModelDeltaPrompt, buildReflectPrompt, validateCitations, reflect, normalizeRetrievalTags } from '../lib/llm.js';
 
 assert.deepEqual(extractJson('前言```json\n{"facts":[]}\n```后缀'), { facts: [] });
 assert.deepEqual(extractJson('{"x":[1,2,],}'), { x: [1, 2] });
@@ -66,6 +66,20 @@ const urlLink = parseExtractedFacts({ facts: [{ text: '参考链接', links: [{ 
 assert.equal(urlLink[0].links[0].type, 'semantic');
 assert.equal(urlLink[0].links[0].target, 'https://example.com');
 console.log('✓ 叙事事实抽取保留时间/实体/文档/factType，空事实项与文档/URL 链接兼容');
+
+const taggedFacts = parseExtractedFacts({ facts: [{
+  text: '检索链路已优化',
+  tags: ['#topic/retrieval', '#Topic/Relevance', '#topic/not-allowed', '#topic/张三', '#project/private'],
+  entities: [{ name: '张三', type: 'PERSON' }],
+}] }, { documentId: 'doc-tags', tags: ['#project/user-explicit'] });
+assert.deepEqual(taggedFacts[0].tags.filter(tag => tag.startsWith('#topic/')), ['#topic/retrieval', '#topic/relevance']);
+assert.ok(taggedFacts[0].tags.includes('#project/user-explicit'), '用户显式全局标签不经过模型允许列表');
+assert.deepEqual(normalizeRetrievalTags(['#project/demo'], ['#project/demo']), ['#project/demo']);
+assert.deepEqual(normalizeRetrievalTags(['#topic/retrieval'], []), []);
+const tagPrompt = buildFactExtractionPrompt({ content: '优化检索', retrievalTagAllowlist: ['#project/demo'] });
+assert.ok(tagPrompt[0].content.includes('#project/demo'));
+assert.ok(tagPrompt[0].content.includes('tags 位于 KOOK 明文消息头'));
+console.log('✓ 分事实标签允许列表/大小写归一/隐私提示/用户全局标签隔离');
 
 const obsPrompt = buildObservationReconcilePrompt({ observations: [], facts });
 assert.ok(obsPrompt[0].content.includes('raw facts 永不修改'));

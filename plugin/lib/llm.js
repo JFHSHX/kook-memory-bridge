@@ -85,8 +85,28 @@ export function createLLMClient(config = {}, { fetch: fetchImpl = globalThis.fet
   return client;
 }
 
-export function buildFactExtractionPrompt({ content, mode = 'concise', mission = '', context = '', now = new Date().toISOString() }) {
+export const DEFAULT_RETRIEVAL_TAG_ALLOWLIST = Object.freeze([
+  '#topic/retrieval', '#topic/embedding', '#topic/relevance', '#topic/dedup',
+  '#topic/preference', '#topic/deployment', '#topic/testing', '#topic/security',
+  '#topic/frontend', '#topic/backend',
+]);
+
+function cleanRetrievalTagList(tags) {
+  const list = Array.isArray(tags) ? tags : tags ? [tags] : [];
+  return [...new Set(list.map(value => String(value || '').trim().toLocaleLowerCase())
+    .map(value => value.startsWith('#') ? value : `#${value}`)
+    .filter(value => /^#(project|topic)\/[\p{L}\p{N}][\p{L}\p{N}._-]{0,39}$/u.test(value)))];
+}
+
+/** 模型分事实标签只能来自受控允许列表；用户显式传入的全局 tags 不走此限制。 */
+export function normalizeRetrievalTags(tags, allowlist = DEFAULT_RETRIEVAL_TAG_ALLOWLIST) {
+  const allowed = new Set(cleanRetrievalTagList(allowlist));
+  return cleanRetrievalTagList(tags).filter(tag => allowed.has(tag)).slice(0, 3);
+}
+
+export function buildFactExtractionPrompt({ content, mode = 'concise', mission = '', context = '', now = new Date().toISOString(), retrievalTagAllowlist } = {}) {
   const verbose = mode === 'verbose';
+  const allowedRetrievalTags = cleanRetrievalTagList(retrievalTagAllowlist ?? DEFAULT_RETRIEVAL_TAG_ALLOWLIST);
   return [
     { role: 'system', content: [
       '你是 Hindsight 风格的长期记忆抽取器。只输出 JSON：{"facts":[...]}。',
@@ -97,7 +117,9 @@ export function buildFactExtractionPrompt({ content, mode = 'concise', mission =
       '用户/外部客观事实 factType=world，agent 的所作所为 factType=experience，观察=observation，主观信念=opinion。',
       '实体 fields: {name,type,canonical}，type 仅 PERSON/ORG/LOCATION/PRODUCT/CONCEPT/OTHER。',
       '链接 fields: {target,type,weight}；只能引用输入给出的 msgId，新事实间可用 documentId:序号。新写因果边只用 caused_by。',
-      '每条 field: text,factType,occurredStart,occurredEnd,entities,links,confidence；无日期用 null。',
+      '每条 field: text,factType,occurredStart,occurredEnd,entities,links,tags,confidence；无日期用 null。',
+      `每条 tags 最多 3 个，只能从此允许列表选择：${allowedRetrievalTags.join(' ') || '(已禁用，全部返回空数组)'}。不得发明标签。`,
+      'tags 位于 KOOK 明文消息头，只能是非敏感检索主题；人名、地址、组织、私密项目细节和其他实体只放加密 entities，绝不放 tags。',
       verbose ? 'verbose：保留更多上下文、推理链和关系，但仍只输出耐用事实。' : 'concise：压缩为清晰、独立、可检索的事实。',
       `当前时间 ${now}`,
     ].join('\n') },
@@ -105,8 +127,9 @@ export function buildFactExtractionPrompt({ content, mode = 'concise', mission =
   ];
 }
 
-export function parseExtractedFacts(raw, { bank = 'default', documentId, chunkId = null, tags = ['#fact'], context = '', mentionedAt = new Date().toISOString(), metadata = {}, factType: forcedFactType = null } = {}) {
+export function parseExtractedFacts(raw, { bank = 'default', documentId, chunkId = null, tags = ['#fact'], context = '', mentionedAt = new Date().toISOString(), metadata = {}, factType: forcedFactType = null, retrievalTagAllowlist } = {}) {
   const list = Array.isArray(raw) ? raw : raw?.facts;
+  const allowedRetrievalTags = cleanRetrievalTagList(retrievalTagAllowlist ?? DEFAULT_RETRIEVAL_TAG_ALLOWLIST);
   if (!Array.isArray(list)) throw new Error('事实抽取结果缺少 facts 数组');
   if (list.length > 20) throw new Error('单次抽取事实超过 20 条，已拒绝');
   return list.filter(fact => String(fact?.text || fact?.fact || '').trim()).map((fact, index) => {
@@ -131,7 +154,7 @@ export function parseExtractedFacts(raw, { bank = 'default', documentId, chunkId
       text: fact.text || fact.fact,
       factType,
       contentHash: metadata.contentHash || null,
-      tags: [...new Set([...tags, autoTag])],
+      tags: [...new Set([...tags, autoTag, ...normalizeRetrievalTags(fact.tags, allowedRetrievalTags)])],
       occurredStart: fact.occurredStart || fact.occurred_start || null,
       occurredEnd: fact.occurredEnd || fact.occurred_end || null,
       mentionedAt,

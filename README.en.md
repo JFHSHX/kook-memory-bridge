@@ -11,7 +11,8 @@ An encrypted long-term memory engine on KOOK, reimplementing the core memory loo
 - Banks, documents/chunks, world/experience/observation/opinion facts, dual timelines, entities, temporal/semantic/entity/causal links, evidence counts and source IDs
 - Strict bank isolation and KOOK-persisted bank configuration, dispositions and missions
 - All five retain modes: `concise`, `verbose`, `custom`, `verbatim`, `chunks`; explicit fallback to chunks without an LLM
-- TEMPR-style retrieval: BM25, optional embeddings, temporal windows/buckets, semantic-seed link expansion, RRF(k=60), multiplicative boosts and token budgets
+- TEMPR-style retrieval: BM25, optional embeddings, controlled tag assistance, temporal windows/buckets, semantic-seed link expansion, RRF(k=60), multiplicative boosts and token budgets
+- Cache-first automatic injection with final relevance gates, same-source evidence deduplication, zero-result abstention, a 2-second fallback budget and background vector warming
 - Deterministic lexical-hash fallback, OpenAI-compatible embeddings, TEI/OpenAI-compatible reranking with RRF fallback
 - Append-only and exact-strengthening observations offline; scoped LLM reconciliation with evidence and historical preservation
 - Reflect-agent with bounded multi-round retrieval, decision-model evaluation, real-ID validation and evidence-only fallback when no LLM is configured
@@ -80,6 +81,10 @@ Restart the engine after code changes. `autoCapture` is opt-in and also requires
 The wire budget is 3900 characters against KOOK's approximately 4000-character limit. Automatic capture alone may prune reconstructible temporal, entity, then semantic links when over budget; body text and causal edges are preserved. Manual retain remains strict and reports an error instead.
 
 Set `autoStartRuntime=true` to manage the full runtime lifecycle. `autoConsolidate=true` explicitly enables on-demand consolidation (off by default), using the existing `kook_consolidate` path without rewriting raw facts. Configure `autoConsolidateThreshold` (10), `autoConsolidateIntervalMs` (21600000), `autoConsolidateBackoffMs` (60000), and `autoConsolidateMaxBackoffMs` (3600000).
+
+Automatic injection returns at most 3 items and 900 tokens from 30 candidates, with `injectionTimeoutMs=3500`. It reads existing vector caches, warms missing vectors in a single-flight background task, and falls back to keyword+tag retrieval on timeout/provider failure. Semantic, BM25 and reranker scores must pass final relevance gates; raw facts and observations from the same evidence are deduplicated, and no-answer queries may inject nothing. Diagnostics contain IDs, numeric scores and fallback states, not raw prompts or memory text.
+
+Fact extraction may add up to 3 controlled retrieval tags. The default allowlist contains generic `#topic/*` values only; add explicit `#project/*` values through `retrievalTagAllowlist` if needed. Tags are plaintext in KOOK headers and must never contain people, addresses, organizations or private project details. User-supplied global tags are not rewritten by this model-tag allowlist. Explicit `#tag` query terms and the `kook_recall` `tag` argument filter strictly; ordinary Chinese/English aliases only assist ranking and cannot trigger injection alone.
 
 ## v0.4.0 second-stage capabilities
 

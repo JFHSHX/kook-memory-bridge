@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   localEmbed, cosineSimilarity, embeddingInput, serializeVector, deserializeVector,
-  createEmbeddingProvider, embedWithCache, createReranker,
+  createEmbeddingProvider, embedWithCache, createReranker, readVectorCache,
 } from '../lib/embeddings.js';
 
 const a = localEmbed('用户偏好 Vue');
@@ -38,6 +38,14 @@ assert.equal(JSON.parse(calls[0].options.body).input_type, undefined);
 assert.throws(() => createEmbeddingProvider({ embeddingProvider: 'openai', embeddingBaseURL: 'https://x' }, { env: {} }), /缺少 API key/);
 console.log('✓ OpenAI embeddings 请求/维度/缺 key 可行动错误');
 
+let noRetryAttempts = 0;
+const noRetry = createEmbeddingProvider({
+  embeddingProvider: 'openai', embeddingBaseURL: 'https://mock.test/v1', embeddingApiKey: 'test-only', embeddingRetries: 0,
+}, { env: {}, fetch: async () => { noRetryAttempts++; return { ok: false, status: 500, text: async () => 'mock down' }; } });
+await assert.rejects(noRetry.encodeQuery('single attempt'));
+assert.equal(noRetryAttempts, 1, '自动注入的单次请求配置不得重试');
+console.log('✓ embeddingRetries=0 禁止额外远程请求');
+
 const asymmetric = createEmbeddingProvider({
   embeddingProvider: 'openai-compatible', embeddingBaseURL: 'https://mock.test/v1',
   embeddingModel: 'nvidia/nemotron-3.5-embed-8b', embeddingApiKey: 'test-only',
@@ -59,6 +67,15 @@ assert.equal(calls.length, before, '第二次全部命中缓存');
 assert.deepEqual(first, second);
 assert.ok(fs.existsSync(file));
 console.log('✓ 向量缓存按内容哈希命中，可删除重算');
+
+const concurrentFile = path.join(dir, 'concurrent.json');
+await Promise.all([
+  embedWithCache([{ text: 'bank A 记忆' }], provider, concurrentFile),
+  embedWithCache([{ text: 'bank B 记忆' }], provider, concurrentFile),
+]);
+assert.equal(Object.keys(readVectorCache(concurrentFile).entries).length, 2, '并发写入必须合并而非后写覆盖');
+assert.ok(!fs.existsSync(`${concurrentFile}.lock`), '写锁必须释放');
+console.log('✓ 并发 bank 向量缓存原子合并与写锁释放');
 
 const moderated = createEmbeddingProvider({
   embeddingProvider: 'openai-compatible', embeddingBaseURL: 'https://mock.test/v1',

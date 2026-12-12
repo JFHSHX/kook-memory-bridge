@@ -24,25 +24,87 @@ export function tokenize(input) {
 }
 
 export function bm25Rank(entries, query, { k1 = 1.5, b = 0.75, limit = 60 } = {}) {
-  const queryTerms = tokenize(query);
+  const queryTerms = [...new Set(tokenize(query))];
   if (!queryTerms.length) return [];
   const docs = entries.map(entry => ({ entry, tokens: tokenize(`${entry.text || ''} ${(entry.tags || []).join(' ')}`) }));
   const df = new Map();
   for (const doc of docs) for (const token of new Set(doc.tokens)) df.set(token, (df.get(token) || 0) + 1);
   const avg = docs.reduce((sum, doc) => sum + doc.tokens.length, 0) / Math.max(1, docs.length);
+  const idfOf = term => {
+    const n = df.get(term) || 0;
+    return Math.log(1 + (docs.length - n + 0.5) / (n + 0.5));
+  };
+  // 只在语料中实际出现的查询词参与覆盖率分母；未出现的新词不应惩罚精确短匹配。
+  const knownWeight = queryTerms.filter(term => df.has(term)).reduce((sum, term) => sum + idfOf(term), 0);
   const scored = [];
   for (const doc of docs) {
     const tf = new Map();
     for (const token of doc.tokens) tf.set(token, (tf.get(token) || 0) + 1);
     let score = 0;
-    for (const term of new Set(queryTerms)) {
+    let matchedWeight = 0;
+    let matchedTerms = 0;
+    for (const term of queryTerms) {
       const f = tf.get(term) || 0;
       if (!f) continue;
-      const n = df.get(term) || 0;
-      const idf = Math.log(1 + (docs.length - n + 0.5) / (n + 0.5));
+      const idf = idfOf(term);
+      matchedTerms++;
+      matchedWeight += idf;
       score += idf * (f * (k1 + 1)) / (f + k1 * (1 - b + b * doc.tokens.length / Math.max(1, avg)));
     }
-    if (score > 0) scored.push({ id: idOf(doc.entry), entry: doc.entry, score });
+    if (score > 0) scored.push({
+      id: idOf(doc.entry), entry: doc.entry, score, matchedTerms,
+      coverage: knownWeight ? matchedWeight / knownWeight : 0,
+    });
+  }
+  return ranked(scored.sort((a, b) => b.score - a.score)).slice(0, limit);
+}
+
+const normalizeLookupTag = value => String(value || '').trim().toLocaleLowerCase().replace(/^#/, '');
+export function explicitTags(query) {
+  return [...new Set([...String(query || '').matchAll(/#([\p{L}\p{N}_.\/-]+)/gu)]
+    .map(match => normalizeLookupTag(match[1])).filter(Boolean))];
+}
+
+export const TAG_QUERY_ALIASES = Object.freeze({
+  retrieval: ['检索', '召回'], embedding: ['嵌入', '向量'], relevance: ['相关性', '相关度'],
+  dedup: ['去重', '重复'], preference: ['偏好'], deployment: ['部署'], testing: ['测试'],
+  security: ['安全', '隐私'], frontend: ['前端'], backend: ['后端'],
+});
+
+/** 标签是辅助检索臂；只有显式 #tag 才在外层硬过滤。 */
+export function tagRank(entries, query, { limit = 60, aliases = TAG_QUERY_ALIASES } = {}) {
+  const explicit = explicitTags(query);
+  const explicitSet = new Set(explicit);
+  const text = String(query || '').toLocaleLowerCase();
+  const systemTags = new Set(['fact', 'exp', 'observation', 'opinion', 'digest', 'auto-capture']);
+  const scored = [];
+  for (const entry of entries) {
+    let score = 0;
+    const matchedTags = [];
+    for (const rawTag of entry.tags || []) {
+      const tag = normalizeLookupTag(rawTag);
+      const leaf = tag.split('/').pop() || tag;
+      if (explicitSet.has(tag)) {
+        score = Math.max(score, 1);
+        matchedTags.push(tag);
+        continue;
+      }
+      if (explicit.length || systemTags.has(tag)) continue;
+      const full = tag.replaceAll('/', ' ');
+      const candidates = [
+        [tag, 0.9], [full, 0.85], [leaf, 0.7],
+        ...(aliases[leaf] || []).map(alias => [alias, 0.7]),
+      ];
+      for (const [candidate, value] of candidates) {
+        const minimum = /^[a-z0-9_.-]+$/.test(candidate) ? 3 : 2;
+        if (candidate.length >= minimum && text.includes(candidate)) {
+          score = Math.max(score, value);
+          matchedTags.push(tag);
+          break;
+        }
+      }
+    }
+    if (score > 0) scored.push({ id: idOf(entry), entry, score, matchedTags: [...new Set(matchedTags)] });
   }
   return ranked(scored.sort((a, b) => b.score - a.score)).slice(0, limit);
 }
@@ -258,7 +320,12 @@ export function rrfFusion(arms, { k = 60, limit = 300 } = {}) {
       if (!merged.has(id)) merged.set(id, { id, entry: item.entry, rrf: 0, sources: {} });
       const target = merged.get(id);
       target.rrf += 1 / (k + rank);
-      target.sources[arm] = { rank, score: item.score };
+      target.sources[arm] = {
+        rank, score: item.score,
+        ...(item.coverage !== undefined ? { coverage: item.coverage } : {}),
+        ...(item.matchedTerms !== undefined ? { matchedTerms: item.matchedTerms } : {}),
+        ...(item.matchedTags ? { matchedTags: item.matchedTags } : {}),
+      };
     }
   }
   const out = [...merged.values()].sort((a, b) => b.rrf - a.rrf).slice(0, limit);
@@ -311,23 +378,31 @@ export function searchMemories(entries, query, options = {}) {
   const {
     bank = 'default', factTypes, kinds = ['memory', 'observation'], now = Date.now(), candidateLimit = 300,
     limit = 10, maxTokens = 4096, queryEmbedding, getEmbedding = e => e.embedding,
-    rerankScores, window,
+    rerankScores, window, tags, semanticThreshold = 0.3,
   } = options;
   const kindSet = new Set(kinds);
   const typeSet = factTypes ? new Set(Array.isArray(factTypes) ? factTypes : [factTypes]) : null;
-  const filtered = entries.filter(e => (!bank || e.bank === bank) && kindSet.has(e.kind || 'memory') && (!typeSet || typeSet.has(e.factType)));
+  const requiredTags = [...new Set([...explicitTags(query), ...(Array.isArray(tags) ? tags : tags ? [tags] : []).map(normalizeLookupTag)])];
+  const filtered = entries.filter(e => {
+    if (bank && e.bank !== bank) return false;
+    if (!kindSet.has(e.kind || 'memory')) return false;
+    if (typeSet && !typeSet.has(e.factType)) return false;
+    const ownTags = new Set((e.tags || []).map(normalizeLookupTag));
+    return requiredTags.every(tag => ownTags.has(tag));
+  });
   const keyword = tokenize(query).length ? bm25Rank(filtered, query, { limit: candidateLimit })
     : ranked(filtered.map(entry => ({ id: idOf(entry), entry, score: 1 })).sort((a, b) => timeOf(b.entry) - timeOf(a.entry))).slice(0, candidateLimit);
-  const semantic = Array.isArray(queryEmbedding) ? semanticRank(filtered, queryEmbedding, { getEmbedding, limit: candidateLimit }) : [];
+  const semantic = Array.isArray(queryEmbedding) ? semanticRank(filtered, queryEmbedding, { getEmbedding, threshold: semanticThreshold, limit: candidateLimit }) : [];
+  const tag = tokenize(query).length ? tagRank(filtered, query, { limit: candidateLimit }) : [];
   const queryWindow = normalizeWindow(window) || parseTemporalQuery(query, { now });
   const temporal = queryWindow ? temporalRank(filtered, queryWindow, { now, limit: candidateLimit }) : [];
   const graph = semantic.length ? linkExpansionRank(filtered, semantic.slice(0, 10), { limit: candidateLimit }) : [];
-  const fused = rrfFusion({ semantic, keyword, graph, temporal }, { limit: candidateLimit });
+  const fused = rrfFusion({ semantic, keyword, tag, graph, temporal }, { limit: candidateLimit });
   const boosted = applyBoosts(fused, { rerankScores, now });
   const results = packBudget(boosted, { maxTokens }).slice(0, Math.max(limit, 1));
   return {
-    results, candidates: fused.length, candidateResults: fused, queryWindow,
-    armStats: { semantic: semantic.length, keyword: keyword.length, graph: graph.length, temporal: temporal.length },
+    results, candidates: fused.length, candidateResults: fused, queryWindow, requiredTags,
+    armStats: { semantic: semantic.length, keyword: keyword.length, tag: tag.length, graph: graph.length, temporal: temporal.length },
     disabledArms: [semantic.length ? null : 'semantic', graph.length ? null : 'graph', temporal.length ? null : 'temporal'].filter(Boolean),
   };
 }

@@ -146,6 +146,7 @@ export async function retainDocument(cfg, dir, args = {}) {
             bank, documentId: prepared.documentId, chunkId: chunk.id,
             tags: args.tags, context: args.context || '', mentionedAt, factType: args.factType,
             metadata: { ...(args.metadata || {}), mode: actualMode, contentHash: prepared.contentHash },
+            retrievalTagAllowlist: cfg.retrievalTagAllowlist,
           });
         } catch (error) {
           // 自动沉淀不能因上游内容审核或格式偏差而静默丢失整轮对话。

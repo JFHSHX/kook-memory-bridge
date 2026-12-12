@@ -56,12 +56,28 @@
 - [x] 本次真实运行同时处理既有未覆盖事实，创建 27 条 observations、跳过 12 条；两条新进展原始事实仍保留。
 - [x] 直接加载部署目录执行真实钩子：低价值“继续”得到 `count=0`；有效项目事实得到 `count=1`、`degraded=null`、`linkPruned=7`，KOOK 记忆 id 为 `f0dfacc5-281b-4795-aed8-010049f34cb3`，自动整合 `pending=1`，低于阈值未误调用 LLM。
 
+### Q5：自动注入相关性、同源去重与受控标签（已完成实现）
+
+- [x] 自动注入复用现有混合搜索，默认 30 个候选、最多 3 条、900 tokens；整体搜索预算 `injectionTimeoutMs=3500`。
+- [x] 只读现有向量缓存，缺失向量后台单飞预热；超时、冷缓存或 provider 故障降级关键词＋标签，不阻塞 agent。
+- [x] 语义、BM25 与可选 reranker 后增加最终质量门槛；时间/图扩展不能单独触发注入，证据不足允许空注入。
+- [x] 按 `sourceMemoryIds` 证据交集和规范化同文对 raw fact/observation 去重，不修改 raw facts，不合并纠正或不同日期的进展。
+- [x] 显式 `#tag` 与 recall `tag` 参数严格过滤；普通标签及中英文别名只辅助召回，不能单独触发注入。
+- [x] 分事实标签最多 3 个，只能来自 `retrievalTagAllowlist`；默认通用主题，项目标签需显式配置。KOOK 明文 tags 禁止私密实体，用户显式全局 tags 不受影响。
+- [x] 新增 `inject_search` 诊断，只含 ID、数值、延迟与降级状态，不含原始查询或记忆正文。
+- [x] 长查询的单词条弱匹配不再单独注入；完整短语、标签联合证据、语义或 reranker 仍可放行。“继续”等低价值续聊直接跳过检索。
+- [x] 自动注入禁用 embedding/reranker 额外重试；向量缓存并发写入使用短写锁、写前重读合并、唯一临时文件和原子替换。
+
+离线合成验收：`plugin/test/fixtures/injection-quality.json` 含 12 条匿名记忆、36 条查询（24 有答案、12 无答案），不是用户真实数据，也不是上游 benchmark。Turn Hit@3 保持 1；Precision@3 从 0.5652（26/46）提升到 1（24/24）；12 条无答案查询均拒识；同源重复从 4 轮降为 0。冷缓存、暖缓存、显式标签、无答案、远程超时/500 和诊断隐私均有专项回归。该结果只用于本合成集回归，不代表真实流量 Precision/Recall。
+
 ## 配置与启用边界
 
 - `autoConsolidate` 默认 `false`，避免升级后未经确认自动调用 LLM；真实环境已显式设为 `true`、阈值 10，重启后随 runtime 生效。
 - 默认阈值 10、最小间隔 6 小时、初始退避 60 秒、最大退避 1 小时。
 - 自动整合失败不影响 retain/recall，pending 不丢失；状态随 KOOK runtime 启停。
-- 真实验收均直接加载部署目录、真实 LLM 与真实 KOOK 完成；随后已重启 DSH 并复核：最新“已重启”输入 `extracted=0`、`persisted=0`，Knowledge Pages 正常运行，自动整合无待重试错误。
+- 自动注入新增 `injectionCandidateLimit=30`、`injectionTimeoutMs=3500`；质量阈值集中在 `plugin/lib/injection-quality.js`，调整前必须重跑 36 条合成回归。
+- `retrievalTagAllowlist` 是模型分事实标签允许列表，不过滤用户显式全局 tags；不回填或批量改写历史记忆标签。
+- 真实验收均直接加载部署目录、真实 LLM 与真实 KOOK 完成；随后已重启 DSH 并复核：最新“已重启”输入 `extracted=0`、`persisted=0`，Knowledge Pages 正常运行，自动整合无待重试错误。Q5 的定量指标仅声明匿名合成集结果，另有三条真实索引定向复核，不外推为线上命中率。
 
 ## 不在本轮删除旧数据
 

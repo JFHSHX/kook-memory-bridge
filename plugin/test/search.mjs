@@ -20,6 +20,11 @@ assert.ok(local.results.every(x => x.entry.bank === 'default'));
 assert.ok(fs.existsSync(path.join(dir, 'vectors.json')));
 console.log('✓ 显式 local embedding 开启语义臂，向量缓存落盘且 bank 隔离');
 
+const tagFiltered = await searchKookMemory({ embeddingProvider: 'local' }, dir, { query: '', tag: '#pref', limit: 5 });
+assert.deepEqual(tagFiltered.requiredTags, ['pref']);
+assert.deepEqual(tagFiltered.results.map(x => x.id), ['a']);
+console.log('✓ kook_recall tag 参数真实进入检索并保持 bank 隔离');
+
 let rerankCalled = 0;
 const realFetch = globalThis.fetch;
 globalThis.fetch = async url => {

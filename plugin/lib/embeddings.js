@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { tokenize, cosineSimilarity as cosine } from './retrieval.js';
 import { resolveProviderKey } from './provider-credentials.js';
 
@@ -91,7 +91,9 @@ export function createEmbeddingProvider(config = {}, { fetch: fetchImpl = global
   async function embed(entries, inputType) {
     const inputs = entries.map(embeddingInput);
     const json = await request(fetchImpl, `${baseURL}/embeddings`, {
-      apiKey, body: { model, input: inputs, ...(inputType ? { input_type: inputType } : {}) }, retries: 1, timeoutMs: Number(config.embeddingTimeoutMs) || 30000,
+      apiKey, body: { model, input: inputs, ...(inputType ? { input_type: inputType } : {}) },
+        retries: Number.isInteger(config.embeddingRetries) ? Math.max(0, Math.min(2, config.embeddingRetries)) : 1,
+        timeoutMs: Number(config.embeddingTimeoutMs) || 30000,
     });
     if (!Array.isArray(json.data) || json.data.length !== inputs.length) throw new Error('embedding 返回数量与输入不一致');
     const vectors = json.data.sort((a, b) => a.index - b.index).map(item => item.embedding);
@@ -115,16 +117,44 @@ export function createEmbeddingProvider(config = {}, { fetch: fetchImpl = global
 export function readVectorCache(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { version: 1, entries: {} }; }
 }
-export function writeVectorCache(file, cache) {
+async function acquireVectorCacheWriteLock(file) {
+  const lock = `${file}.lock`;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    try {
+      const fd = fs.openSync(lock, 'wx', 0o600);
+      fs.closeSync(fd);
+      return () => { try { fs.unlinkSync(lock); } catch { /* 锁已被 stale 清理 */ } };
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+      try {
+        // 锁只覆盖同步的合并/原子改名；进程崩溃留下的旧锁可恢复。
+        if (Date.now() - fs.statSync(lock).mtimeMs > 10000) { fs.unlinkSync(lock); continue; }
+      } catch { /* 另一进程已释放 */ }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
+  throw new Error('向量缓存写入锁等待超时');
+}
+
+/** 网络请求可并发，最终短临界区重新读取并合并，避免不同 bank/进程互相覆盖。 */
+export async function writeVectorCache(file, cache) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(cache));
-  fs.renameSync(tmp, file);
+  const release = await acquireVectorCacheWriteLock(file);
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    const latest = readVectorCache(file);
+    const merged = { ...cache, entries: { ...(latest.entries || {}), ...(cache.entries || {}) } };
+    fs.writeFileSync(tmp, JSON.stringify(merged), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } finally {
+    try { fs.unlinkSync(tmp); } catch { /* 已改名 */ }
+    release();
+  }
 }
 export function vectorCacheKey(provider, entry) {
   return createHash('sha256').update(`${provider.kind}:${provider.model}:${embeddingInput(entry)}`).digest('hex');
 }
-export async function embedWithCache(entries, provider, file, { skipContentSafety = false, onSkip } = {}) {
+export async function embedWithCache(entries, provider, file, { skipContentSafety = false, onSkip, cacheOnly = false, onCacheMiss } = {}) {
   const cache = readVectorCache(file);
   const output = new Array(entries.length);
   const missing = [];
@@ -132,6 +162,10 @@ export async function embedWithCache(entries, provider, file, { skipContentSafet
     const key = vectorCacheKey(provider, entries[i]);
     if (cache.entries[key]) output[i] = deserializeVector(cache.entries[key]);
     else missing.push({ i, key, entry: entries[i] });
+  }
+  if (cacheOnly) {
+    onCacheMiss?.(missing);
+    return output;
   }
   async function embedBatch(batch) {
     try {
@@ -153,7 +187,7 @@ export async function embedWithCache(entries, provider, file, { skipContentSafet
     }
   }
   for (let i = 0; i < missing.length; i += 32) await embedBatch(missing.slice(i, i + 32));
-  if (missing.length) writeVectorCache(file, cache);
+  if (missing.length) await writeVectorCache(file, cache);
   return output;
 }
 
@@ -174,7 +208,11 @@ export function createReranker(config = {}, { fetch: fetchImpl = globalThis.fetc
       const body = provider === 'tei'
         ? { query, texts: documents }
         : { model, query, documents, top_n: documents.length };
-      const json = await request(fetchImpl, `${baseURL}/rerank`, { apiKey, body, retries: 1 });
+      const json = await request(fetchImpl, `${baseURL}/rerank`, {
+        apiKey, body,
+        retries: Number.isInteger(config.rerankerRetries) ? Math.max(0, Math.min(2, config.rerankerRetries)) : 1,
+        timeoutMs: Number(config.rerankerTimeoutMs) || 30000,
+      });
       const rows = Array.isArray(json) ? json : (json.results || json.data || []);
       const scores = new Array(pairs.length).fill(0);
       for (const row of rows) {
