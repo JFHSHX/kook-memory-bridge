@@ -137,7 +137,7 @@ export function formatMemoryMessage(entry, text, key) {
   return `${header}\n${encryptBody(text, key)}`;
 }
 
-export const KOOK_UNIT_MESSAGE_LIMIT = 3900;
+export const KOOK_UNIT_MESSAGE_LIMIT = 3980;
 
 export function formatUnitMessage(input, key) {
   const unit = normalizeUnit(input);

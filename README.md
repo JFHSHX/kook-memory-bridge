@@ -80,7 +80,7 @@ dsh plugin --profile web add ~/.dsh/dsh-go/plugins/kook-memory-bridge
 
 设置 `autoStartRuntime=true` 后，DSH 启动会自动启动完整 KOOK 运行时（Mental Model 调度、Knowledge Pages 与可选自动整合），引擎停止时自动清理；无需再手动运行 standalone daemon。
 
-自动抓取会保守过滤续聊词和独立重启状态，空抽取结果直接跳过，并对同文档、同事发时间的完全重复做幂等处理；跨文档同文、版本号、实体和否定变化不会激进合并。按真实 KOOK 4000 字符边界设置 3900 安全预算；仅自动抓取在超限时按 temporal→entity→semantic 顺序裁剪可重建弱链接，正文与因果边保留，手动 retain 仍严格报错。
+自动抓取会保守过滤续聊词和独立重启状态，空抽取结果直接跳过，并对同文档、同事发时间的完全重复做幂等处理；跨文档同文、版本号、实体和否定变化不会激进合并。按真实 KOOK 4000 字符边界设置 3980 安全预算（2026-12-19 实测复核：4000 字符通过、4012 拒绝，code=40000 内容长度过长）；仅自动抓取在超限时按 temporal→entity→semantic 顺序裁剪可重建弱链接，正文与因果边保留，手动 retain 仍严格报错。
 
 `autoConsolidate=true` 可开启按需自动整合（默认关闭），复用 `kook_consolidate` 且不改写 raw facts；阈值、最小间隔和退避分别由 `autoConsolidateThreshold`（10）、`autoConsolidateIntervalMs`（21600000）、`autoConsolidateBackoffMs`（60000）与 `autoConsolidateMaxBackoffMs`（3600000）控制。状态写入 `auto-consolidation-state.json`，失败不影响 retain/recall。
 
