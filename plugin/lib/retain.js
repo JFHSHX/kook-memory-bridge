@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {
   requireChannel, readState, resolveKey, formatUnitMessage, kook, channelFor,
-  readMemory, appendMemory, writeMemory, defenseApply, dateOf, fitUnitToKook, diag,
+  readMemory, appendMemory, writeMemory, defenseApply, dateOf, fitOrSplitUnit, diag,
 } from './core.js';
 import { normalizeUnit } from './units.js';
 import { resolveBankConfig } from './banks.js';
@@ -55,23 +55,26 @@ export async function enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding = f
   return normalizeUnit({ ...unit, links, metadata: { ...unit.metadata, ...(embeddingFallback ? { embeddingFallback } : {}), ...(embeddingSkipped ? { embeddingSkipped } : {}) } });
 }
 
-export async function persistNewUnit(cfg, dir, input, { enrich = true, bestEffortEmbedding = false } = {}) {
-  let unit = enrich ? await enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding }) : normalizeUnit(input);
+export async function persistNewUnit(cfg, dir, input, { enrich = true, bestEffortEmbedding = false, allowSplit = false } = {}) {
+  const unit = enrich ? await enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding }) : normalizeUnit(input);
   const channelId = channelFor(cfg, unit) || requireChannel(cfg, readState(dir));
   const key = resolveKey(cfg);
+  const { units, linkPruned = 0 } = fitOrSplitUnit(unit, key, { allowSplit });
   let note = '';
-  if (bestEffortEmbedding) {
-    unit = fitUnitToKook(unit, key);
-    if (unit.metadata.linkPruned) note = `为符合 KOOK 传输预算，已裁剪 ${unit.metadata.linkPruned} 条可重建弱链接`;
+  if (linkPruned) note = `为符合 KOOK 传输预算，已裁剪 ${linkPruned} 条可重建弱链接`;
+  if (units.length > 1) note = [note, `正文超出传输预算，已切分为 ${units.length} 条子记忆（同文档，metadata.splitIndex/splitTotal 标记，按序拼接可还原）`].filter(Boolean).join('；');
+  const entries = [];
+  for (const part of units) {
+    const sent = await kook.send(cfg, channelId, formatUnitMessage(part, key));
+    const ts = Number(sent.msg_timestamp) || Date.now();
+    entries.push({
+      ...part, id: String(sent.msg_id), msgId: String(sent.msg_id), ts,
+      date: dateOf(part.mentionedAt || ts), createdAt: new Date(ts).toISOString(),
+    });
   }
-  const sent = await kook.send(cfg, channelId, formatUnitMessage(unit, key));
-  const ts = Number(sent.msg_timestamp) || Date.now();
-  const entry = {
-    ...unit, id: String(sent.msg_id), msgId: String(sent.msg_id), ts,
-    date: dateOf(unit.mentionedAt || ts), createdAt: new Date(ts).toISOString(),
-  };
-  try { appendMemory(dir, entry); } catch (error) { note = [note, `KOOK 已写入，缓存待重建：${error?.message || error}`].filter(Boolean).join('；'); }
-  return { entry, note };
+  try { for (const entry of entries) appendMemory(dir, entry); }
+  catch (error) { note = [note, `KOOK 已写入，缓存待重建：${error?.message || error}`].filter(Boolean).join('；'); }
+  return { entry: entries[0], entries, note };
 }
 
 export async function persistExistingUnit(cfg, dir, previous, input) {
@@ -220,9 +223,9 @@ export async function retainDocument(cfg, dir, args = {}) {
         };
       }
     }
-    const result = await persistNewUnit(cfg, dir, target, { bestEffortEmbedding: args.autoCaptureFallback === true });
+    const result = await persistNewUnit(cfg, dir, target, { bestEffortEmbedding: args.autoCaptureFallback === true, allowSplit: true });
     persisted.push(result);
-    if (dedup.enabled) dedup.adopt(result.entry);
+    if (dedup.enabled) for (const entry of result.entries) dedup.adopt(entry);
   }
   if (dedup.enabled && duplicates.length) {
     diag(dir, 'retain_dedup', {
@@ -232,10 +235,10 @@ export async function retainDocument(cfg, dir, args = {}) {
       matches: duplicates.map(item => ({ match: item.match, score: item.score, matchedId: item.matchedId })),
     });
   }
-  const entries = persisted.map(x => x.entry);
+  const entries = persisted.flatMap(x => x.entries);
   if (autoCaptureQuality) {
     autoCaptureQuality.persisted = entries.length;
-    autoCaptureQuality.linkPruned = persisted.reduce((sum, item) => sum + (Number(item.entry.metadata?.linkPruned) || 0), 0);
+    autoCaptureQuality.linkPruned = entries.reduce((sum, entry) => sum + (Number(entry.metadata?.linkPruned) || 0), 0);
   }
   notes.push(...persisted.map(x => x.note).filter(Boolean));
   const embeddingFallback = [...new Set(entries.map(entry => entry.metadata?.embeddingFallback).filter(Boolean))];

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { normalizeUnit, encodeUnit, decodeUnit, documentIdFor, entityKey } from '../lib/units.js';
-import { formatUnitMessage, parseMemoryMessage, fitUnitToKook, KOOK_UNIT_MESSAGE_LIMIT } from '../lib/core.js';
+import { formatUnitMessage, parseMemoryMessage, fitUnitToKook, fitOrSplitUnit, splitUnitBody, KOOK_UNIT_MESSAGE_LIMIT } from '../lib/core.js';
 
 const key = Buffer.from('22'.repeat(32), 'hex');
 const unit = normalizeUnit({
@@ -66,3 +66,39 @@ assert.ok(fitted.links.some(link => link.type === 'caused_by' && link.target ===
 assert.ok(!fitted.links.some(link => link.target === 'temporal-' + (temporalCount - 1)), '优先裁掉最后、最弱的 temporal 链接');
 assert.equal(parseMemoryMessage(formatUnitMessage(fitted, key), key).unit.metadata.linkPruned, fitted.metadata.linkPruned);
 console.log('✓ KOOK 4000 字符边界下保留正文/因果边，裁剪弱链接且可重建');
+
+// ── 超预算切分：裁弱链接不够时把正文拆成多条各自可行的子记忆 ──────────
+{
+  const pruned = fitOrSplitUnit(oversized, key);
+  assert.equal(pruned.units.length, 1, '弱链接可裁时不切分');
+  assert.ok(pruned.linkPruned > 0);
+  assert.ok(formatUnitMessage(pruned.units[0], key).length <= KOOK_UNIT_MESSAGE_LIMIT);
+}
+const splitKey = Buffer.from('44'.repeat(32), 'hex');
+const longText = '用于验证超预算切分的长文本。'.repeat(220) + '🐉末尾代理对不能裂。';
+const splittable = normalizeUnit({
+  documentId: 'doc-split',
+  text: longText,
+  tags: ['fact', '#project/kook-memory-bridge'],
+  links: [{ target: 'cause-root', type: 'caused_by', weight: 0.9 }],
+});
+assert.throws(() => fitOrSplitUnit(splittable, splitKey), /安全传输预算/, '未允许切分时保持严格报错');
+const split = fitOrSplitUnit(splittable, splitKey, { allowSplit: true });
+assert.ok(split.units.length > 1, '正文本身超预算时应切分');
+assert.equal(split.units.map(part => part.text).join(''), longText, '按码点切分不丢字');
+for (const [i, part] of split.units.entries()) {
+  assert.ok(formatUnitMessage(part, splitKey).length <= KOOK_UNIT_MESSAGE_LIMIT, '每段各自低于预算');
+  assert.equal(part.metadata.splitIndex, i);
+  assert.equal(part.metadata.splitTotal, split.units.length);
+  assert.equal(part.documentId, 'doc-split', '子记忆共享 documentId');
+  assert.ok(part.links.some(link => link.type === 'caused_by' && link.target === 'cause-root'), '因果边保留');
+}
+{
+  const weakSplit = splitUnitBody(normalizeUnit({
+    text: longText,
+    links: [{ target: 't-0', type: 'temporal', weight: 0.1 }],
+  }), splitKey);
+  assert.ok(weakSplit.length > 1);
+  assert.ok(weakSplit.every(part => !part.links.some(link => link.type === 'temporal')), '弱链接不随切分携带');
+}
+console.log('✓ 超预算切分：裁链接优先，正文仍超限按码点拆条，拼接无损且每段可行');

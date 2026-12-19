@@ -172,6 +172,59 @@ export function fitUnitToKook(input, key) {
   throw lastError;
 }
 
+/** 正文本身超出预算时：按码点把正文拆成多段，逐段实测加密后的 wire 长度，
+ * 保证每段各自低于预算。子单元共享 documentId 与因果边，携带 metadata.splitIndex/splitTotal；
+ * temporal/entity/semantic 弱链接可重建，不随切分携带。 */
+export function splitUnitBody(input, key) {
+  const unit = normalizeUnit(input);
+  const weak = new Set(['temporal', 'entity', 'semantic']);
+  const base = normalizeUnit({ ...unit, links: (unit.links || []).filter(link => !weak.has(link.type)) });
+  const points = Array.from(base.text || '');
+  if (points.length < 2) throw new Error('正文过短仍超出传输预算，无法切分；请缩短文本或 payload');
+  const target = KOOK_UNIT_MESSAGE_LIMIT - 8;
+  const wireOf = (chunk, index, total) => formatUnitMessage({
+    ...base, text: chunk,
+    metadata: { ...base.metadata, splitIndex: index, splitTotal: total },
+  }, key).length;
+  const head = points.slice(0, 1).join('');
+  const sample = Math.min(10, points.length);
+  const perChar = Math.max((wireOf(points.slice(0, sample).join(''), 0, 1) - wireOf(head, 0, 1)) / Math.max(1, sample - 1), 0.01);
+  let maxChars = Math.max(1, Math.floor(1 + (target - wireOf(head, 0, 1)) / perChar));
+  for (;;) {
+    const chunks = [];
+    for (let i = 0; i < points.length; i += maxChars) chunks.push(points.slice(i, i + maxChars).join(''));
+    let allFit = true;
+    for (const [i, chunk] of chunks.entries()) {
+      if (!chunk.trim()) continue;
+      try { wireOf(chunk, i, chunks.length); } catch { allFit = false; break; }
+    }
+    if (allFit) {
+      const kept = chunks.filter(chunk => chunk.trim());
+      return kept.map((chunk, i) => normalizeUnit({
+        ...base, text: chunk,
+        metadata: { ...base.metadata, splitIndex: i, splitTotal: kept.length },
+      }));
+    }
+    if (maxChars <= 1) throw new Error('正文无法在传输预算内切分');
+    maxChars = Math.max(1, Math.floor(maxChars * 0.85));
+  }
+}
+
+/** 传输预算内的落库形态：整体可行 → 原样；超限 → 裁可重建弱链接（linkPruned 计数）；
+ * 仍超限且 allowSplit → 把正文拆成多条各自可行的子单元；否则保持原有的严格报错。 */
+export function fitOrSplitUnit(input, key, { allowSplit = false } = {}) {
+  const unit = normalizeUnit(input);
+  const overBudget = error => /安全传输预算/.test(String(error?.message || error));
+  try { formatUnitMessage(unit, key); return { units: [unit] }; }
+  catch (error) { if (!overBudget(error)) throw error; }
+  let fitted;
+  let lastError;
+  try { fitted = fitUnitToKook(unit, key); return { units: [fitted], linkPruned: Number(fitted.metadata?.linkPruned) || 0 }; }
+  catch (error) { if (!overBudget(error)) throw error; lastError = error; }
+  if (!allowSplit) throw lastError;
+  return { units: splitUnitBody(unit, key) };
+}
+
 // 同时兼容早期“整条消息只有 kmb1 密文”的格式。
 export function parseMemoryMessage(content, key) {
   const raw = String(content || '').trim();
