@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {
   requireChannel, readState, resolveKey, formatUnitMessage, kook, channelFor,
-  readMemory, appendMemory, writeMemory, defenseApply, dateOf, fitUnitToKook,
+  readMemory, appendMemory, writeMemory, defenseApply, dateOf, fitUnitToKook, diag,
 } from './core.js';
 import { normalizeUnit } from './units.js';
 import { resolveBankConfig } from './banks.js';
@@ -9,6 +9,7 @@ import { prepareDocument } from './documents.js';
 import { createLLMClient, extractFacts } from './llm.js';
 import { createEmbeddingProvider, embedWithCache, cosineSimilarity } from './embeddings.js';
 import { filterAutoCaptureUnits } from './capture-quality.js';
+import { createRetainDedupChecker } from './retain-dedup.js';
 
 const entityNames = unit => new Set((unit.entities || []).map(e => e.canonical || String(e.name || e).toLocaleLowerCase()));
 
@@ -95,6 +96,8 @@ export async function deletePersistedUnit(cfg, dir, msgId) {
 }
 
 export async function retainDocument(cfg, dir, args = {}) {
+  // 无效 retainDedup 配置在这里 fail-fast，避免先做 LLM 抽取再报错。
+  const dedup = createRetainDedupChecker(cfg, dir);
   const bank = args.bank || 'default';
   const bankConfig = resolveBankConfig(readMemory(dir), bank);
   const defended = defenseApply(cfg, args.text || '');
@@ -186,9 +189,48 @@ export async function retainDocument(cfg, dir, args = {}) {
     if (filtered.duplicates.length) notes.push(`自动去重跳过 ${filtered.duplicates.length} 条同文档、同事发时间的规范化重复`);
   }
 
+  // 检查与持久化交织进行：每写入一条立即 adopt 进检查器池，
+  // 批内重复（含 LLM 一次抽出的相同事实）因此能命中真实 id。
+  const duplicates = [];
   const persisted = [];
   for (const unit of units) {
-    persisted.push(await persistNewUnit(cfg, dir, unit, { bestEffortEmbedding: args.autoCaptureFallback === true }));
+    let target = unit;
+    if (dedup.enabled) {
+      const match = await dedup.check(unit);
+      if (match) {
+        const matchedId = String(match.entry.id ?? match.entry.msgId ?? '');
+        duplicates.push({
+          text: unit.text,
+          matchedId,
+          matchedMsgId: match.entry.msgId ?? null,
+          match: match.kind,
+          score: match.score == null ? null : Number(match.score.toFixed(4)),
+          action: dedup.mode === 'block' ? 'skipped' : 'marked',
+        });
+        if (dedup.mode === 'block') continue;
+        // reinforce：仍写入以保留证据链，只在新记忆标记来源；绝不修改已有记忆本身。
+        target = {
+          ...unit,
+          metadata: {
+            ...(unit.metadata || {}),
+            duplicateOf: matchedId,
+            duplicateMatch: match.kind,
+            ...(match.score == null ? {} : { duplicateScore: Number(match.score.toFixed(4)) }),
+          },
+        };
+      }
+    }
+    const result = await persistNewUnit(cfg, dir, target, { bestEffortEmbedding: args.autoCaptureFallback === true });
+    persisted.push(result);
+    if (dedup.enabled) dedup.adopt(result.entry);
+  }
+  if (dedup.enabled && duplicates.length) {
+    diag(dir, 'retain_dedup', {
+      mode: dedup.mode,
+      skipped: duplicates.filter(item => item.action === 'skipped').length,
+      marked: duplicates.filter(item => item.action === 'marked').length,
+      matches: duplicates.map(item => ({ match: item.match, score: item.score, matchedId: item.matchedId })),
+    });
   }
   const entries = persisted.map(x => x.entry);
   if (autoCaptureQuality) {
@@ -201,6 +243,13 @@ export async function retainDocument(cfg, dir, args = {}) {
     notes.push(`embedding 不可用（${embeddingFallback.join(', ')}），已跳过语义链接并保留记忆`);
     if (!degraded) degraded = `embedding-${embeddingFallback[0]}`;
   }
+  if (dedup.enabled && duplicates.length) {
+    if (autoCaptureQuality) autoCaptureQuality.crossDocumentDuplicates = duplicates.length;
+    const matchedIds = [...new Set(duplicates.map(item => item.matchedId).filter(Boolean))];
+    notes.push(dedup.mode === 'block'
+      ? `retainDedup=block：跳过 ${duplicates.length} 条与现有记忆重复的内容${matchedIds.length ? `（已有 id: ${matchedIds.join('、')}）` : ''}；如属更正请改用 kook_edit`
+      : `retainDedup=reinforce：${duplicates.length} 条与现有记忆重复，已写入并标记 duplicateOf 以保留证据链`);
+  }
   return {
     ok: true, bank, documentId: prepared.documentId, contentHash: prepared.contentHash,
     requestedMode, actualMode, degraded: degraded || null, embeddingFallback,
@@ -208,6 +257,7 @@ export async function retainDocument(cfg, dir, args = {}) {
     id: entries[0]?.id, msgId: entries[0]?.msgId, date: entries[0]?.date,
     tags: entries[0]?.tags || [], text: entries[0]?.text,
     quality: autoCaptureQuality,
+    duplicates,
     notes,
   };
 }

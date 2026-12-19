@@ -17,6 +17,7 @@ import { startKookRuntime, stopKookRuntime } from './runtime.js';
 import { searchMemories } from './retrieval.js';
 import { createLLMClient } from './llm.js';
 import { shouldSkipAutoCapture, lowValueAutoFactReason } from './capture-quality.js';
+import { resolveRetainDedupMode } from './retain-dedup.js';
 import { AutoConsolidation } from './auto-consolidation.js';
 
 export const name = 'kook-memory-bridge';
@@ -167,7 +168,7 @@ function buildTools(config = {}) {
 
   const retain = {
     name: 'kook_retain',
-    description: '写入一条 KOOK 加密记忆：日期与标签明文显示，正文 AES-256-GCM 加密后入频道，明文写入本地索引。禁止写入密钥。',
+    description: '写入一条 KOOK 加密记忆：日期与标签明文显示，正文 AES-256-GCM 加密后入频道，明文写入本地索引。禁止写入密钥。开启 retainDedup 时，命中已有记忆会跳过并返回已有 id（block）或写入并标记 duplicateOf（reinforce）；更正旧记忆请用 kook_edit。',
     parameters: {
       type: 'object',
       properties: {
@@ -190,7 +191,9 @@ function buildTools(config = {}) {
       required: ['text'], additionalProperties: false,
     },
     output: output((_a, v) => text(v.ok
-      ? `已写入 ${v.count || 1} 条记忆（文档 ${v.documentId}，模式 ${v.actualMode || 'chunks'}）\n首个 id: ${v.id}${v.notes?.length ? `\n${v.notes.join('\n')}` : ''}`
+      ? (v.count
+        ? `已写入 ${v.count} 条记忆（文档 ${v.documentId}，模式 ${v.actualMode || 'chunks'}）\n首个 id: ${v.id}${v.notes?.length ? `\n${v.notes.join('\n')}` : ''}`
+        : `未写入新记忆（文档 ${v.documentId}）${v.duplicates?.length ? `\n${v.duplicates.length} 条与现有记忆重复：${v.duplicates.map(item => `${item.action === 'skipped' ? '已跳过' : '已标记'}（已有 id: ${item.matchedId || '?'}）`).join('；')}` : ''}${v.notes?.length ? `\n${v.notes.join('\n')}` : ''}`)
       : `失败: ${v.error || ''}`)),
     timeoutMs: 180000,
     isConcurrencySafe: false,
@@ -586,6 +589,15 @@ async function buildInjection(dir, prompt, cfg = {}) {
 }
 
 export function apply(ctx, config = {}) {
+  const dir = resolveDataDir(config);
+  const effectiveConfig = loadConfig(config, dir);
+  let policyText = POLICY;
+  try {
+    const dedupMode = resolveRetainDedupMode(effectiveConfig);
+    if (dedupMode !== 'off') {
+      policyText = `${POLICY}\n- retainDedup=${dedupMode} 已启用：kook_retain 命中已有记忆时${dedupMode === 'block' ? '会跳过并返回已有 id（更正旧记忆请改用 kook_edit）' : '仍会写入并标记 duplicateOf 以保留证据链'}。`;
+    }
+  } catch { /* 配置无效时策略文本保持默认；retain 调用路径会显式报错 */ }
   const mount = sctx => {
     if (!sctx?.tools?.register) throw new Error('kook-memory-bridge: tools 服务不可用');
     const tools = buildTools(config);
@@ -598,10 +610,8 @@ export function apply(ctx, config = {}) {
   }
   ctx.inject(['tools'], mount);
   ctx.inject(['systemPrompt'], sctx => {
-    try { sctx?.systemPrompt?.section?.({ name: 'kook-memory-bridge:policy', order: 501, text: POLICY }); } catch { /* 静默 */ }
+    try { sctx?.systemPrompt?.section?.({ name: 'kook-memory-bridge:policy', order: 501, text: policyText }); } catch { /* 静默 */ }
   });
-  const dir = resolveDataDir(config);
-  const effectiveConfig = loadConfig(config, dir);
   const sessions = new Map();
   ctx.on('agent/session-start', ({ agent } = {}) => {
     sessions.set(agent?.session?.header?.id || '?', { injected: '' });
@@ -660,7 +670,7 @@ export function apply(ctx, config = {}) {
       delete session.capturingConversation;
       pendingCapture = null;
       notifyAutoConsolidation(config, result.count);
-      diag(dir, 'auto_capture', { sid, count: result.count, documentId: result.documentId, degraded: result.degraded, embeddingFallback: result.embeddingFallback, quality: result.quality });
+      diag(dir, 'auto_capture', { sid, count: result.count, documentId: result.documentId, degraded: result.degraded, embeddingFallback: result.embeddingFallback, duplicates: result.duplicates?.length || 0, quality: result.quality });
     } catch (error) {
       if (pendingCapture?.session.capturingConversation === pendingCapture.conversationText) delete pendingCapture.session.capturingConversation;
       pendingCapture = null;
