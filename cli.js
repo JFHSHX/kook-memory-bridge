@@ -5,10 +5,11 @@ const path = require('path');
 const os = require('os');
 
 const USAGE = `用法:
-  node cli.js status | rebuild
+  node cli.js status | rebuild [--dry-run] [--allow-empty]
+  node cli.js explain "待检验的问题" [bank]    仅使用本地关键词，输出注入诊断
   node cli.js retain "内容" [tag1,tag2] [chunks|verbatim|concise|verbose|custom]
-  node cli.js recall "关键词" [bank] | edit <id> "新内容" | forget <id>
-  node cli.js pin|unpin <id> | peek "<完整消息或密文>"
+  node cli.js recall "关键词" [bank] [--relevant-only] | edit <id> "新内容" [--bank NAME] | forget <id> [--bank NAME]
+  node cli.js pin|unpin <id> [--bank NAME] | peek "<完整消息或密文>"
   node cli.js bank list|get|set [bank] [JSON配置]
   node cli.js reflect "问题" [bank] | consolidate [bank]
   node cli.js mental list|get|create|refresh|delete [modelId] [sourceQuery]
@@ -21,6 +22,24 @@ async function main() {
   if (!cmd) { console.log(USAGE); return; }
   const dataDir = process.env.KOOK_MEMORY_HOME || path.join(os.homedir(), '.dsh', 'kook-memory');
   const { __internals } = await import('./plugin/lib/index.js');
+  if (cmd === 'explain') {
+    if (!rest[0]?.trim()) throw new Error('explain 需要问题');
+    const { cacheExists, loadConfig } = await import('./plugin/lib/core.js');
+    if (!cacheExists(dataDir)) throw new Error('没有本地索引，请先完成重建');
+    const cfg = loadConfig({ dataDir }, dataDir, { initialize: false });
+    const bank = rest[1] || cfg.bank || 'default';
+    const { meta } = await __internals.buildInjectionDetails(dataDir, rest[0], {
+      ...cfg, bank, embeddingProvider: 'none', rerankerProvider: 'none',
+    });
+    console.log(JSON.stringify({ mode: 'offline', bank, ...meta }, null, 2));
+    return;
+  }
+  let bank = 'default';
+  if (['edit', 'forget', 'pin', 'unpin'].includes(cmd) && rest.includes('--bank')) {
+    const i = rest.indexOf('--bank');
+    if (!rest[i + 1]) throw new Error('--bank 需要库名');
+    bank = rest.splice(i, 2)[1];
+  }
   const defs = Object.fromEntries(__internals.buildTools({ dataDir }).map(d => [d.name, d]));
   async function run(name, args) {
     const def = defs[name];
@@ -32,16 +51,22 @@ async function main() {
   }
   switch (cmd) {
     case 'status': return run('kook_status', {});
-    case 'rebuild': return run('kook_rebuild', {});
+    case 'rebuild':
+      if (rest.some(value => !['--dry-run', '--allow-empty'].includes(value))) throw new Error('未知 rebuild 参数');
+      return run('kook_rebuild', { dryRun: rest.includes('--dry-run'), allowEmpty: rest.includes('--allow-empty') });
     case 'retain': return run('kook_retain', {
       text: rest[0] || '', tags: rest[1] ? rest[1].split(',') : undefined, mode: rest[2] || undefined,
     });
     case 'recall':
-    case 'search': return run('kook_recall', { query: rest[0] || '', bank: rest[1] || 'default' });
-    case 'edit': return run('kook_edit', { id: rest[0], text: rest.slice(1).join(' ') });
-    case 'forget': return run('kook_forget', { id: rest[0] });
-    case 'pin': return run('kook_pin', { id: rest[0] });
-    case 'unpin': return run('kook_pin', { id: rest[0], unpin: true });
+    case 'search': {
+      const relevantOnly = rest.includes('--relevant-only');
+      const [query = '', bank = 'default'] = rest.filter(arg => arg !== '--relevant-only');
+      return run('kook_recall', { query, bank, relevantOnly });
+    }
+    case 'edit': return run('kook_edit', { bank, id: rest[0], text: rest.slice(1).join(' ') });
+    case 'forget': return run('kook_forget', { bank, id: rest[0] });
+    case 'pin': return run('kook_pin', { bank, id: rest[0] });
+    case 'unpin': return run('kook_pin', { bank, id: rest[0], unpin: true });
     case 'bank': return run('kook_bank', { action: rest[0] || 'list', bank: rest[1], config: rest[2] ? JSON.parse(rest[2]) : undefined });
     case 'reflect': return run('kook_reflect', { question: rest[0] || '', bank: rest[1] || 'default' });
     case 'consolidate': return run('kook_consolidate', { bank: rest[0] || 'default' });

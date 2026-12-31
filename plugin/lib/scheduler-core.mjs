@@ -11,7 +11,7 @@ export function nextFullAt(now = new Date()) { const value = new Date(now); valu
 export function emptyState() { return { version: 1, paused: {}, lastFullCompletedAt: {}, updatedAt: null }; }
 export function sanitizeError(error) { return String(error?.message || error || 'unknown error').replace(/Bearer\s+\S+/gi, 'Bearer <redacted>').replace(/nvapi-[A-Za-z0-9_-]+/g, '<redacted>').replace(/sk-[A-Za-z0-9_-]+/g, '<redacted>').slice(0, 500); }
 
-export function modelSchedule(model) { return model.payload?.schedule || {}; }
+export function modelSchedule(model) { return model.payload?.schedule || model.schedule || {}; }
 export function lastRefreshMode(model) { return model.payload?.lastRefreshMode || model.payload?.trigger || 'manual'; }
 
 export function shouldRunModel(model, mode, { now = new Date(), afterConsolidation = false, state = {} } = {}) {
@@ -117,7 +117,10 @@ export class MentalModelScheduler {
       if (listing?.ok === false) throw new Error(listing.error || '列出模型失败');
       for (const info of listing.models || []) results.push(await this.refreshOne(info, mode, { afterConsolidation }));
       return { mode, results, counts: summarize(results) };
-    } finally { this.save(); this.running = false; }
+    } finally {
+      this.running = false;
+      if (mode !== 'dry-run') this.save();
+    }
   }
   async nextRunAt(mode) {
     const listing = await this.tools.list();

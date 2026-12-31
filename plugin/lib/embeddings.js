@@ -47,14 +47,16 @@ export function deserializeVector(encoded) {
   return Array.from(new Float32Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 4));
 }
 
-async function request(fetchImpl, url, { apiKey, body, timeoutMs = 30000, retries = 1 }) {
+async function request(fetchImpl, url, { apiKey, body, timeoutMs = 30000, retries = 1, signal }) {
   let lastError;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
+      signal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(timeoutMs);
       const response = await fetchImpl(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify(body), signal: signal && AbortSignal.any ? AbortSignal.any([signal, timeout]) : signal || timeout,
       });
       if (!response.ok) {
         const text = await response.text().catch(() => '');
@@ -64,6 +66,7 @@ async function request(fetchImpl, url, { apiKey, body, timeoutMs = 30000, retrie
       }
       return await response.json();
     } catch (error) {
+      signal?.throwIfAborted();
       lastError = error;
       if (attempt >= retries || error.retryable === false) break;
     }
@@ -71,7 +74,7 @@ async function request(fetchImpl, url, { apiKey, body, timeoutMs = 30000, retrie
   throw new Error(`模型服务调用失败：${lastError?.message || lastError}`);
 }
 
-export function createEmbeddingProvider(config = {}, { fetch: fetchImpl = globalThis.fetch, env = process.env } = {}) {
+export function createEmbeddingProvider(config = {}, { fetch: fetchImpl = globalThis.fetch, env = process.env, signal } = {}) {
   const provider = config.embeddingProvider || 'local';
   const dimensions = Number(config.embeddingDimensions || 256);
   if (provider === 'local' || provider === 'lexical-hash') {
@@ -91,7 +94,7 @@ export function createEmbeddingProvider(config = {}, { fetch: fetchImpl = global
   async function embed(entries, inputType) {
     const inputs = entries.map(embeddingInput);
     const json = await request(fetchImpl, `${baseURL}/embeddings`, {
-      apiKey, body: { model, input: inputs, ...(inputType ? { input_type: inputType } : {}) },
+      apiKey, signal, body: { model, input: inputs, ...(inputType ? { input_type: inputType } : {}) },
         retries: Number.isInteger(config.embeddingRetries) ? Math.max(0, Math.min(2, config.embeddingRetries)) : 1,
         timeoutMs: Number(config.embeddingTimeoutMs) || 30000,
     });
@@ -191,7 +194,7 @@ export async function embedWithCache(entries, provider, file, { skipContentSafet
   return output;
 }
 
-export function createReranker(config = {}, { fetch: fetchImpl = globalThis.fetch, env = process.env } = {}) {
+export function createReranker(config = {}, { fetch: fetchImpl = globalThis.fetch, env = process.env, signal } = {}) {
   const provider = config.rerankerProvider || 'none';
   if (['none', 'off', 'local', 'rrf'].includes(provider)) return null;
   const baseURL = String(config.rerankerBaseURL || '').replace(/\/$/, '');
@@ -209,16 +212,20 @@ export function createReranker(config = {}, { fetch: fetchImpl = globalThis.fetc
         ? { query, texts: documents }
         : { model, query, documents, top_n: documents.length };
       const json = await request(fetchImpl, `${baseURL}/rerank`, {
-        apiKey, body,
+        apiKey, body, signal,
         retries: Number.isInteger(config.rerankerRetries) ? Math.max(0, Math.min(2, config.rerankerRetries)) : 1,
         timeoutMs: Number(config.rerankerTimeoutMs) || 30000,
       });
       const rows = Array.isArray(json) ? json : (json.results || json.data || []);
-      const scores = new Array(pairs.length).fill(0);
+      const scores = new Array(pairs.length).fill(null);
       for (const row of rows) {
         const index = Number(row.index);
-        if (index >= 0 && index < scores.length) scores[index] = Number(row.score ?? row.relevance_score);
+        const score = row.score ?? row.relevance_score;
+        if (!Number.isInteger(index) || index < 0 || index >= scores.length) continue;
+        if (!Number.isFinite(score) || scores[index] !== null) throw new Error('重排分数或位置无效');
+        scores[index] = score;
       }
+      if (scores.includes(null)) throw new Error('重排结果不完整');
       return scores;
     },
   };

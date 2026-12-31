@@ -12,7 +12,7 @@ An encrypted long-term memory engine on KOOK, reimplementing the core memory loo
 - Strict bank isolation and KOOK-persisted bank configuration, dispositions and missions
 - All five retain modes: `concise`, `verbose`, `custom`, `verbatim`, `chunks`; explicit fallback to chunks without an LLM
 - TEMPR-style retrieval: BM25, optional embeddings, controlled tag assistance, temporal windows/buckets, semantic-seed link expansion, RRF(k=60), multiplicative boosts and token budgets
-- Cache-first automatic injection with final relevance gates, same-source evidence deduplication, zero-result abstention, a 2-second fallback budget and background vector warming
+- Cache-first automatic injection with relevance checks, source deduplication, empty results for weak matches, a 3.5-second search deadline and background vector warming
 - Deterministic lexical-hash fallback, OpenAI-compatible embeddings, TEI/OpenAI-compatible reranking with RRF fallback
 - Append-only and exact-strengthening observations offline; scoped LLM reconciliation with evidence and historical preservation
 - Reflect-agent with bounded multi-round retrieval, decision-model evaluation, real-ID validation and evidence-only fallback when no LLM is configured
@@ -112,6 +112,9 @@ Reasoning models can set `llmDisableThinking=true` to send `chat_template_kwargs
 ```bash
 node cli.js retain "User prefers Vue" fact,project chunks
 node cli.js recall "preference"
+node cli.js recall "preference" default --relevant-only
+node cli.js explain "preference"
+node cli.js rebuild --dry-run
 node cli.js reflect "What does the user prefer?"
 node cli.js consolidate
 node cli.js rebuild

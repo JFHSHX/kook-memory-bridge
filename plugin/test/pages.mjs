@@ -24,6 +24,11 @@ console.log('✓ 页面由 Mental Model 原子生成并可读取，路径穿越�
 const running = await pages.start();
 assert.equal(running.running, true);
 assert.equal(pages.stop().running, false);
+const document = { ...model, kind: 'document', text: '分块结尾', chunkId: 'chunk-1', id: 'tail', msgId: 'tail' };
+fs.appendFileSync(path.join(dir, 'index.jsonl'), JSON.stringify(document) + '\n');
+assert.ok((await pages.read('default', 'prefs')).includes('分块结尾'));
+fs.writeFileSync(path.join(dir, 'index.jsonl'), '');
+await assert.rejects(pages.read('default', 'prefs'), /页面不存在/);
 fs.rmSync(dir, { recursive: true, force: true });
 console.log('✓ 后台刷新可启动与停止');
 

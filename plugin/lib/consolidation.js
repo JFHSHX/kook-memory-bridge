@@ -76,7 +76,10 @@ export function reconcileObservation({ observation = null, facts = [], decision,
     payload: {
       ...(observation?.payload || {}), effect, scope, history,
       consolidatedAt: new Date(now).toISOString(),
-      sourceFacts: sources.map(f => ({ id: String(f.id || f.msgId), occurredStart: f.occurredStart || null, occurredEnd: f.occurredEnd || null, mentionedAt: f.mentionedAt || null })),
+      sourceFacts: sources.map(f => ({
+        id: String(f.id || f.msgId), occurredStart: f.occurredStart || null, occurredEnd: f.occurredEnd || null,
+        mentionedAt: f.mentionedAt || null, editedAt: f.metadata?.editedAt || f.editedAt || 0,
+      })),
     },
   });
   return { action, effect, observation: unit, changed: true };
@@ -103,7 +106,13 @@ export function consolidateExactDuplicates({ observations = [], facts = [], now 
 }
 
 export function observationsAreStale(observation, rawFacts) {
-  const consolidatedAt = Date.parse(observation?.payload?.consolidatedAt || 0);
-  const ids = new Set(observation?.sourceMemoryIds || []);
-  return rawFacts.some(f => ids.has(String(f.id || f.msgId)) && (f.ts || 0) > consolidatedAt);
+  const facts = rawFacts instanceof Map ? rawFacts : new Map(rawFacts.map(f => [String(f.id || f.msgId), f]));
+  const consolidatedAt = Date.parse(observation.payload?.consolidatedAt || observation.mentionedAt || '') || observation.ts || 0;
+  return (observation.sourceMemoryIds || []).some(id => {
+    const source = facts.get(String(id));
+    if (!source || (source.bank || 'default') !== (observation.bank || 'default')) return true;
+    const snapshot = observation.payload?.sourceFacts?.find(f => String(f.id) === String(id));
+    const revision = Number(source.metadata?.editedAt || 0);
+    return snapshot?.editedAt !== undefined ? revision !== snapshot.editedAt : revision > consolidatedAt;
+  });
 }

@@ -50,7 +50,11 @@ assert.equal(continuation.meta.candidates, 0);
 console.log('✓ 显式标签严格过滤、标签辅助召回与无答案空注入');
 
 const realFetch = globalThis.fetch;
-globalThis.fetch = async () => new Promise(() => {});
+let requestSignal;
+globalThis.fetch = async (_url, options) => {
+  requestSignal = options.signal;
+  return new Promise(() => {});
+};
 const timedOut = await __internals.searchInjection(rows, '混合检索', {
   cfg: {
     embeddingProvider: 'openai', embeddingBaseURL: 'https://mock.embedding', embeddingApiKey: 'test',
@@ -59,6 +63,7 @@ const timedOut = await __internals.searchInjection(rows, '混合检索', {
   dir,
 });
 assert.equal(timedOut.meta.fallback, 'timeout');
+assert.equal(requestSignal.aborted, true, '超时应主动终止请求');
 assert.ok(timedOut.results.length > 0, '超时必须回退关键词而非丢空相关结果');
 globalThis.fetch = async () => ({ ok: false, status: 500, text: async () => 'mock down' });
 const degraded = await __internals.searchInjection(rows, '混合检索', {

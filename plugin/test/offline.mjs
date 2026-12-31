@@ -142,7 +142,8 @@ assert.ok(pins.has(card.msgId));
 console.log('✓ 记忆 pin/unpin + 明文画像卡');
 
 const injection = await __internals.buildInjection(dataDir, '简体中文');
-assert.ok(injection.includes('测试画像卡'));
+assert.ok(!injection.includes('测试画像卡'), '默认不固定注入画像');
+assert.ok((await __internals.buildInjection(dataDir, '偏好中文', { injectionIncludeProfile: true })).includes('测试画像卡'));
 assert.ok(injection.includes('正文已改'));
 ctx.handlers['agent/session-start']({ agent: { session: { header: { id: 's1' } } } });
 const decision = { kind: 'enter', messages: [{ role: 'user', content: [{ type: 'text', text: '简体中文' }] }] };
@@ -150,6 +151,10 @@ const pre1 = await ctx.handlers['agent/pre-step']({ agent: { session: { header: 
 assert.equal(pre1.messages.length, 2);
 const pre2 = await ctx.handlers['agent/pre-step']({ agent: { session: { header: { id: 's1' } } } }, async () => decision);
 assert.equal(pre2.messages.length, 1);
+const replay = await ctx.handlers['agent/pre-step']({ agent: { session: { header: { id: 's1' } } } },
+  async () => ({ kind: 'enter', messages: [...pre1.messages, { role: 'user', content: '继续' }] }));
+assert.equal(replay.messages.some(m => m.source?.form === 'recall'), false);
+assert.equal(replay.messages.length, 2);
 console.log('✓ 生命周期注入与去重');
 
 const forgotten2 = await defs.kook_forget.execute({ query: 'React' });

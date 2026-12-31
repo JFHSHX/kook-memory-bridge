@@ -12,9 +12,11 @@ function homeDir() {
 
 function loadOrCreate() {
   const dir = homeDir();
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, 'config.json');
+  const existing = fs.existsSync(indexPath()) || fs.existsSync(path.join(dir, 'state.json'));
   if (!fs.existsSync(file)) {
+    if (existing) throw new Error('发现已有索引或状态，请恢复原 config.json');
     const cfg = {
       apiBase: 'https://www.kookapp.cn/api/v3', // KOOK 官方 REST 基址，测试时可指向 mock
       botToken: '',                              // developer.kookapp.cn 创建应用后获得
@@ -22,17 +24,18 @@ function loadOrCreate() {
       key: newKeyHex(),                          // AES-256-GCM 密钥（64 hex）
       createdAt: new Date().toISOString(),
     };
-    fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
+    fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
     console.error('[kook-memory] 已生成初始配置 ' + file + '（新密钥已自动生成）');
   }
   const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
   // 密钥两种来源：passphrase（scrypt 派生，优先）> 随机 key；两者都缺才报错
   if (cfg.passphrase && !cfg.kdfSalt) {
+    if (existing) throw new Error('请恢复原 kdfSalt');
     cfg.kdfSalt = newSaltHex();
     fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
     console.error('[kook-memory] 已生成 kdfSalt（scrypt 派生用，仅存本机）');
   }
-  if (!cfg.key && !cfg.passphrase) throw new Error('config.json 缺少 key 或 passphrase；删除该文件重新运行可重新初始化');
+  if (!cfg.key && !cfg.passphrase) throw new Error('config.json 缺少 key 或 passphrase，请恢复原配置');
   return cfg;
 }
 

@@ -1,9 +1,13 @@
-import { explicitTags, packBudget, tokenize } from './retrieval.js';
+import { explicitTags, estimateTokens, TAG_QUERY_ALIASES, tokenize, withoutTags, preferObservations } from './retrieval.js';
+import { normalizeFactText } from './capture-quality.js';
 
 export const DEFAULT_INJECTION_QUALITY = Object.freeze({
   limit: 3,
   maxTokens: 900,
   semanticThreshold: 0.3,
+  semanticOnlyThreshold: 0.65,
+  semanticMargin: 0.04,
+  preferObservations: true,
   rerankerThreshold: 0.35,
   minKeywordScore: 1,
   minKeywordCoverage: 0.12,
@@ -14,8 +18,7 @@ export const DEFAULT_INJECTION_QUALITY = Object.freeze({
 });
 
 const idOf = item => String(item?.entry?.id || item?.entry?.msgId || item?.id || '');
-const normalizeText = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-const normalizedText = item => normalizeText(item?.entry?.text);
+const normalizedText = item => normalizeFactText(item.entry?.text || '');
 
 /**
  * 只在自动注入层去重：同一证据链和规范化同文保留一个代表，raw facts 不变。
@@ -36,7 +39,8 @@ export function dedupeEvidenceResults(results = []) {
   for (const item of ordered) {
     const entry = item.entry || {};
     const evidence = [...new Set([idOf(item), ...(entry.sourceMemoryIds || []).map(String)].filter(Boolean))];
-    const textKey = normalizedText(item);
+    const text = normalizedText(item);
+    const textKey = text && JSON.stringify([text, entry.occurredStart, entry.occurredEnd]);
     const duplicate = evidence.some(id => seenEvidence.has(id)) || (textKey && seenText.has(textKey));
     if (duplicate) duplicates++;
     else {
@@ -48,12 +52,54 @@ export function dedupeEvidenceResults(results = []) {
   return { results: selected, duplicates };
 }
 
+// 查询与许多候选的相似度接近时，单靠相似度排序不能证明相关。
+// 用本轮候选的中位数估计背景分，不能把 lexical-hash 当成独立语义证据。
+function semanticFloor(results, quality) {
+  const scores = results.map(item => item.sources?.semantic?.score).filter(Number.isFinite).sort((a, b) => a - b);
+  const background = scores.length >= 3 ? scores[Math.floor(scores.length / 2)] + quality.semanticMargin : 0;
+  return Math.max(quality.semanticThreshold, quality.semanticOnlyThreshold, background);
+}
+
+const genericTerms = new Set([
+  '如何', '什么', '怎么', '怎样', '一下', '这个', '那个', '可以', '是否', '需要', '用户', '使用',
+  '最近', '今天', '昨天', '上周', '项目', '问题', '帮我', '现在', '目前', '关于', '方法',
+  'the', 'and', 'how', 'what', 'with', 'for', 'this', 'can', 'you', 'please', 'does',
+]);
+
+/** 取重叠窗口中包含最多不同查询词的片段，给命中句留下前后文。 */
+export function evidenceExcerpt(value, query, size = 220) {
+  const body = String(value || '').replace(/\s+/g, ' ').replace(/<(\/?kook_memory)>/gi, '＜$1＞');
+  const characters = Array.from(body);
+  if (characters.length <= size) return body;
+  const terms = [...new Set(tokenize(withoutTags(query)))].filter(t => !genericTerms.has(t));
+  const step = Math.max(1, Math.floor(size / 2));
+  let best = '', score = -1;
+  for (let start = 0; start < characters.length; start += step) {
+    const end = Math.min(start + size, characters.length);
+    const part = characters.slice(start, end).join('');
+    const tokens = new Set(tokenize(part));
+    const matches = terms.reduce((n, t) => n + Number(tokens.has(t)), 0);
+    if (matches > score) {
+      score = matches;
+      best = (start ? '…' : '') + part + (end < characters.length ? '…' : '');
+    }
+    if (matches === terms.length || end === characters.length) break;
+  }
+  return best;
+}
+
 /** RRF 只负责排序；注入资格必须来自可解释的相关性证据。 */
 export function selectInjectionResults(results = [], options = {}) {
   const quality = { ...DEFAULT_INJECTION_QUALITY, ...options };
   const queryTags = explicitTags(options.query);
-  const queryTokenCount = tokenize(options.query || '').length;
-  const normalizedQuery = normalizeText(options.query);
+  const normalizedQuery = normalizeFactText(withoutTags(options.query));
+  const terms = [...new Set(tokenize(normalizedQuery))];
+  const tagOnly = queryTags.length > 0 && terms.length === 0;
+  // 中英混合的技术问题中，产品名或代码标识符往往决定主题。
+  // 例如询问 MongoDB 缓存过期时间时，不能仅凭后六个字注入 Redis 配置。
+  const names = /\p{Script=Han}/u.test(normalizedQuery)
+    ? terms.filter(t => /^[a-z][a-z0-9_.+-]{2,}$/.test(t) && !genericTerms.has(t)) : [];
+  const strongSemantic = semanticFloor(results, quality);
   const rerankerActive = Boolean(options.reranker && !['rrf', 'none', 'off'].includes(options.reranker));
   const topKeywordScore = Math.max(0, ...results.map(item => Number(item.sources?.keyword?.score || 0)));
   const acceptedBy = { tag: 0, reranker: 0, semantic: 0, keyword: 0 };
@@ -61,40 +107,73 @@ export function selectInjectionResults(results = [], options = {}) {
   for (const item of results) {
     const sources = item.sources || {};
     const tagScore = Number(sources.tag?.score || 0);
-    const explicitTag = queryTags.length > 0 && tagScore >= 1;
+    const explicitTag = tagOnly && tagScore >= 1;
     const semanticScore = Number(sources.semantic?.score || 0);
     const keywordScore = Number(sources.keyword?.score || 0);
     const keywordCoverage = Number(sources.keyword?.coverage || 0);
-    const keywordTerms = Number(sources.keyword?.matchedTerms || 0);
-    const exactPhrase = normalizedQuery.length >= 2 && normalizedText(item).includes(normalizedQuery);
-    const weakLongQueryMatch = queryTokenCount >= quality.longQueryTerms
-      && keywordTerms < quality.minLongQueryMatchedTerms && !exactPhrase;
+    const body = normalizedText(item);
+    const tokens = new Set(tokenize(body));
+    if (names.length) {
+      const entities = new Set((item.entry.entities || []).flatMap(e => tokenize(e.name || e)));
+      if (!names.some(name => tokens.has(name) || entities.has(name))) continue;
+    }
+    const matched = terms.filter(term => tokens.has(term) && !genericTerms.has(term));
+    const exactPhrase = normalizedQuery.length >= 2 && matched.length > 0 && body.includes(normalizedQuery);
+    // 标签别名与同一个正文词不构成两份证据，例如「测试」与 #topic/testing。
+    const tagSupport = tagScore >= quality.minTagScore && tagScore < 1
+      && sources.tag?.matchedTags?.some(tag => {
+        const leaf = tag.split('/').pop();
+        const aliases = TAG_QUERY_ALIASES[leaf] || [];
+        return matched.some(term => term !== leaf && !aliases.includes(term));
+      });
+    const sufficientTerms = exactPhrase || terms.length < quality.longQueryTerms
+      || matched.length >= quality.minLongQueryMatchedTerms || tagSupport;
+    // 小库或过滤后的单条候选中，精确命中的 BM25 也可能很低。
+    const scoreFloor = (exactPhrase || queryTags.length) && quality.corpusSize <= 2
+      ? quality.minKeywordScore * Math.log(1 + (quality.corpusSize - 0.5) / 1.5)
+      : quality.minKeywordScore;
+    const coverage = keywordCoverage + (tagSupport ? 1 / terms.length : 0);
+    const keywordEvidence = matched.length > 0 && sufficientTerms
+      && keywordScore >= scoreFloor
+      && keywordScore >= topKeywordScore * quality.relativeKeywordScore
+      && coverage >= quality.minKeywordCoverage;
+    const semanticEvidence = semanticScore >= quality.semanticThreshold && semanticScore > 0;
+    const independentSemantic = semanticEvidence && options.embedding !== 'lexical-hash'
+      && semanticScore >= strongSemantic;
     let reason = '';
     if (explicitTag) reason = 'tag';
-    else if (rerankerActive && Number.isFinite(item.base) && item.base >= quality.rerankerThreshold) reason = 'reranker';
-    else if (rerankerActive) continue;
-    else if (semanticScore >= quality.semanticThreshold) reason = 'semantic';
-    else if (
-      keywordScore >= quality.minKeywordScore
-      && keywordCoverage >= quality.minKeywordCoverage
-      && keywordScore >= topKeywordScore * quality.relativeKeywordScore
-      // 标签与关键词是两条独立证据；无标签的长句才要求至少两个关键词或完整短语。
-      && (tagScore >= quality.minTagScore || !weakLongQueryMatch)
-    ) reason = tagScore >= quality.minTagScore ? 'tag' : 'keyword';
+    else if (rerankerActive) {
+      if (Number.isFinite(item.base) && item.base >= quality.rerankerThreshold
+          && ((semanticEvidence && options.embedding !== 'lexical-hash') || keywordEvidence)) reason = 'reranker';
+    } else if (independentSemantic || (semanticEvidence && keywordEvidence)) reason = 'semantic';
+    else if (keywordEvidence) reason = tagSupport ? 'tag' : 'keyword';
     // 非显式标签只加权，不允许“测试/部署”等常见别名单独触发注入。
     if (!reason) continue;
     acceptedBy[reason]++;
-    accepted.push({ ...item, injectionReason: reason });
+    const excerpt = evidenceExcerpt(item.entry.text, options.query);
+    accepted.push({ ...item, excerpt, injectionReason: reason });
   }
-  const deduped = dedupeEvidenceResults(accepted);
-  const packed = packBudget(deduped.results, { maxTokens: quality.maxTokens }).slice(0, quality.limit);
+  const fitting = accepted.filter(item => estimateTokens(item.excerpt) <= quality.maxTokens);
+  const preferred = quality.preferObservations ? preferObservations(fitting, quality.limit) : fitting;
+  const deduped = dedupeEvidenceResults(preferred);
+  const packed = [];
+  let remaining = quality.maxTokens;
+  for (const item of deduped.results) {
+    const tokens = estimateTokens(item.excerpt);
+    if (tokens > remaining) continue;
+    packed.push({ ...item, tokens });
+    remaining -= tokens;
+    if (packed.length >= quality.limit) break;
+  }
   return {
     results: packed,
     stats: {
       candidates: results.length,
       relevant: accepted.length,
       rejected: results.length - accepted.length,
-      duplicates: deduped.duplicates,
+      duplicates: fitting.length - deduped.results.length,
+      overBudget: accepted.length - fitting.length,
+      semanticFloor: strongSemantic,
       returned: packed.length,
       acceptedBy,
     },

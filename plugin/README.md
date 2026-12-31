@@ -11,6 +11,10 @@ KOOK 唯一事实源的 Hindsight 风格记忆引擎。日期与标签明文，�
 
 retain 支持 `concise/verbose/custom/verbatim/chunks`；无 LLM 明确降级 chunks。recall 使用 TEMPR＋受控标签辅助＋RRF，可选 local/OpenAI embedding 和 TEI/OpenAI rerank。自动注入复用缓存向量，带最终相关性门槛、同源去重、3.5 秒超时降级与后台预热；无答案可零注入。reflect 无 LLM 时只返回分层证据。consolidation 无 LLM 时只做 append-only＋精确强化。
 
+## 控制自动注入
+
+DSH 默认只放入本轮有证据的记忆。摘要参与筛选，明文画像默认关闭。`autoInject=false` 可关闭自动注入。MCP 和 HTTP 调用 `kook_recall` 时加 `relevantOnly=true`，即可按同一套门槛获取片段。普通召回仍可用于查看历史。`kook_rebuild` 传 `dryRun=true` 可预检云端记录，保留本地索引。HTTP 监听非回环地址需配置 `httpToken` 或 `KOOK_HTTP_TOKEN`。
+
 ## 配置
 
 `~/.dsh/kook-memory/config.json`（0600，可用 `KOOK_MEMORY_HOME` 覆盖）：
