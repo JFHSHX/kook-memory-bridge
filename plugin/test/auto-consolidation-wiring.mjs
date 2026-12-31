@@ -12,6 +12,7 @@ const realFetch = globalThis.fetch;
 let sequence = 0;
 globalThis.fetch = async input => {
   const url = new URL(String(input));
+  if (url.pathname.endsWith('/message/list')) return { ok: true, json: async () => ({ code: 0, data: { items: [] } }) };
   if (url.pathname.endsWith('/message/create')) {
     sequence++;
     return { ok: true, json: async () => ({ code: 0, data: { msg_id: 'auto-' + sequence, msg_timestamp: Date.now() } }) };
@@ -39,6 +40,14 @@ try {
   const rows = readMemory(dir);
   assert.equal(rows.filter(row => row.kind === 'memory').length, 2, 'raw facts 不得被自动整合修改');
   assert.ok(rows.filter(row => row.kind === 'observation').length >= 2);
+  await retain.execute({ bank: 'project-a', text: '甲项目每周一开会', mode: 'chunks' });
+  await retain.execute({ bank: 'project-b', text: '乙项目每周二开会', mode: 'chunks' });
+  const until = Date.now() + 3000;
+  while (auto.status().pending && Date.now() < until) await delay(10);
+  assert.deepEqual(auto.status().pendingByBank, {});
+  for (const bank of ['project-a', 'project-b']) {
+    assert.equal(readMemory(dir).filter(r => r.bank === bank && r.kind === 'observation').length, 1);
+  }
   console.log('✓ 两条 retain 触发一次生产 kook_consolidate，raw facts 保持不变');
 } finally {
   auto?.stop();

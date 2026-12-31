@@ -24,10 +24,10 @@ function legacySearch(query) {
 }
 function optimizedSearch(query) {
   const search = searchMemories(fixture.entries, query, {
-    bank: 'default', kinds, limit: 30, candidateLimit: 30,
+    bank: 'default', kinds, injection: true, limit: 30, candidateLimit: 30,
     maxTokens: Number.MAX_SAFE_INTEGER, now,
   });
-  return selectInjectionResults(search.results, { query, reranker: 'rrf', limit: 3, maxTokens: 900 }).results;
+  return selectInjectionResults(search.results, { query, reranker: 'rrf', corpusSize: search.corpusSize, limit: 3, maxTokens: 900 }).results;
 }
 const baselineRows = fixture.queries.map(item => ({ relevantIds: item.relevant, results: legacySearch(item.query) }));
 const optimizedRows = fixture.queries.map(item => ({ relevantIds: item.relevant, results: optimizedSearch(item.query) }));

@@ -14,7 +14,7 @@ export function assembleMentalModel(main, documents = []) {
 
 export function groupMentalModels(rows) {
   return rows.filter(row => row.kind === 'mental_model').map(main => assembleMentalModel(main,
-    rows.filter(row => row.kind === 'document' && row.modelId === main.modelId && row.documentId === main.documentId)));
+    rows.filter(row => row.bank === main.bank && row.kind === 'document' && row.modelId === main.modelId && row.documentId === main.documentId)));
 }
 
 export function createMentalModel({ bank = 'default', modelId, name, sourceQuery, tags = ['#mental-model'], scope, trigger = 'manual' }, now = Date.now()) {
@@ -35,17 +35,20 @@ export function createMentalModel({ bank = 'default', modelId, name, sourceQuery
 export function isMentalModelStale(model, memories) {
   const basedScope = new Set(model.scope || model.tags || []);
   const lastSeen = Number(model.payload?.lastMemorySeenAt || 0);
+  if (model.payload?.basedOn?.some(id => !memories.some(m => m.bank === model.bank && String(m.id || m.msgId) === id))) return true;
   return memories.some(m => (m.kind || 'memory') === 'memory'
     && m.bank === model.bank
     && (basedScope.size === 0 || (m.tags || []).some(t => basedScope.has(t)))
-    && (m.ts || 0) > lastSeen);
+    && Math.max(m.ts || 0, m.metadata?.editedAt || 0) > lastSeen);
 }
 
 /** 失败/空内容返回旧模型；水位只能在内容成功生成后推进。 */
 export function refreshMentalModel(model, { content, sourceMemories = [], basedOn = [], now = Date.now(), trigger = 'manual' }) {
   if (!String(content || '').trim()) return { model, refreshed: false, stale: true };
-  const ids = [...new Set([...(model.payload?.basedOn || []), ...basedOn, ...sourceMemories.map(m => String(m.id || m.msgId))])].slice(-5);
-  const latest = sourceMemories.reduce((max, m) => Math.max(max, Number(m.ts || 0)), Number(model.payload?.lastMemorySeenAt || 0));
+  const previousIds = trigger === 'full' ? [] : model.payload?.basedOn || [];
+  const sources = sourceMemories.flatMap(m => [String(m.id || m.msgId), ...(m.sourceMemoryIds || [])]);
+  const ids = [...new Set([...previousIds, ...basedOn, ...sources])].slice(-5);
+  const latest = sourceMemories.reduce((max, m) => Math.max(max, Number(m.ts || 0), Number(m.metadata?.editedAt || 0)), Number(model.payload?.lastMemorySeenAt || 0));
   const next = normalizeUnit({
     ...model, text: String(content), mentionedAt: new Date(now).toISOString(),
     payload: {

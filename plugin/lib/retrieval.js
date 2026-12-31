@@ -23,19 +23,24 @@ export function tokenize(input) {
   return out;
 }
 
-export function bm25Rank(entries, query, { k1 = 1.5, b = 0.75, limit = 60 } = {}) {
-  const queryTerms = [...new Set(tokenize(query))];
+export function bm25Rank(entries, query, { k1 = 1.5, b = 0.75, limit = 60, injection = false } = {}) {
+  let queryTerms = [...new Set(tokenize(query))];
   if (!queryTerms.length) return [];
-  const docs = entries.map(entry => ({ entry, tokens: tokenize(`${entry.text || ''} ${(entry.tags || []).join(' ')}`) }));
+  // 明文标签已有单独的召回臂，自动注入不能把同一个标签再当成正文证据。
+  const docs = entries.map(entry => ({
+    entry, tokens: tokenize(injection ? entry.text : `${entry.text || ''} ${(entry.tags || []).join(' ')}`),
+  }));
   const df = new Map();
   for (const doc of docs) for (const token of new Set(doc.tokens)) df.set(token, (df.get(token) || 0) + 1);
+  if (injection && queryTerms.length > 32) {
+    queryTerms = queryTerms.filter(term => df.has(term)).sort((a, b) => df.get(a) - df.get(b)).slice(0, 32);
+  }
   const avg = docs.reduce((sum, doc) => sum + doc.tokens.length, 0) / Math.max(1, docs.length);
   const idfOf = term => {
     const n = df.get(term) || 0;
     return Math.log(1 + (docs.length - n + 0.5) / (n + 0.5));
   };
-  // 只在语料中实际出现的查询词参与覆盖率分母；未出现的新词不应惩罚精确短匹配。
-  const knownWeight = queryTerms.filter(term => df.has(term)).reduce((sum, term) => sum + idfOf(term), 0);
+  const totalWeight = queryTerms.filter(term => injection || df.has(term)).reduce((sum, term) => sum + idfOf(term), 0);
   const scored = [];
   for (const doc of docs) {
     const tf = new Map();
@@ -53,7 +58,7 @@ export function bm25Rank(entries, query, { k1 = 1.5, b = 0.75, limit = 60 } = {}
     }
     if (score > 0) scored.push({
       id: idOf(doc.entry), entry: doc.entry, score, matchedTerms,
-      coverage: knownWeight ? matchedWeight / knownWeight : 0,
+      coverage: totalWeight ? matchedWeight / totalWeight : 0,
     });
   }
   return ranked(scored.sort((a, b) => b.score - a.score)).slice(0, limit);
@@ -61,8 +66,37 @@ export function bm25Rank(entries, query, { k1 = 1.5, b = 0.75, limit = 60 } = {}
 
 const normalizeLookupTag = value => String(value || '').trim().toLocaleLowerCase().replace(/^#/, '');
 export function explicitTags(query) {
-  return [...new Set([...String(query || '').matchAll(/#([\p{L}\p{N}_.\/-]+)/gu)]
+  return [...new Set([...String(query || '').matchAll(/(?<![a-zA-Z0-9_])#([\p{L}\p{N}_.\/-]+)/gu)]
     .map(match => normalizeLookupTag(match[1])).filter(Boolean))];
+}
+
+export function withoutTags(query) {
+  return String(query || '').replace(/(?<![a-zA-Z0-9_])#[\p{L}\p{N}_.\/-]+/gu, ' ').trim();
+}
+
+export function filterCandidates(entries, query, {
+  bank = 'default', factTypes, kinds = ['memory', 'observation'], tags, scope, window,
+} = {}) {
+  const kindSet = new Set(kinds);
+  const typeSet = factTypes ? new Set(Array.isArray(factTypes) ? factTypes : [factTypes]) : null;
+  const supplied = Array.isArray(tags) ? tags : tags ? [tags] : [];
+  const requiredTags = [...new Set([...explicitTags(query), ...supplied.map(normalizeLookupTag)])];
+  const range = normalizeWindow(window);
+  if (window && !range) throw new Error('window 需要有效的 start 和 end 时间');
+  const filtered = entries.filter(e => {
+    if ((e.bank || 'default') !== bank || !kindSet.has(e.kind || 'memory')) return false;
+    if (typeSet && !typeSet.has(e.factType)) return false;
+    if (scope?.length && !scope.some(tag => e.tags?.includes(tag))) return false;
+    if (range) {
+      const start = timeOf(e);
+      const end = e.occurredEnd ? Date.parse(e.occurredEnd) : start;
+      if (!Number.isFinite(end) || end < range.start || start > range.end) return false;
+    }
+    if (!requiredTags.length) return true;
+    const ownTags = new Set((e.tags || []).map(normalizeLookupTag));
+    return requiredTags.every(tag => ownTags.has(tag));
+  });
+  return { filtered, requiredTags };
 }
 
 export const TAG_QUERY_ALIASES = Object.freeze({
@@ -281,10 +315,12 @@ export function linkExpansionRank(entries, seeds, { limit = 60 } = {}) {
     const shared = [...entitySet(candidate, byId)].filter(e => seedEntities.has(e)).length;
     let semantic = 0;
     let causal = 0;
-    const links = [...(candidate.links || [])];
-    for (const seed of seeds) for (const link of seed.entry?.links || []) if (String(link.target) === id) links.push(link);
+    const links = (candidate.links || []).filter(link => seedIds.has(String(link.target)));
+    for (const seed of seeds) {
+      const seedEntry = seed.entry || byId.get(seed.id);
+      for (const link of seedEntry?.links || []) if (String(link.target) === id) links.push(link);
+    }
     for (const link of links) {
-      if (!seedIds.has(String(link.target))) continue;
       if (link.type === 'semantic') semantic = Math.max(semantic, Number(link.weight ?? 1));
       if (['causes', 'caused_by', 'enables', 'prevents'].includes(link.type)) causal = Math.max(causal, Number(link.weight ?? 1));
     }
@@ -355,6 +391,18 @@ export function applyBoosts(results, { rerankScores, now = Date.now() } = {}) {
   }).sort((a, b) => b.finalScore - a.finalScore);
 }
 
+/** 在已通过相关性门槛的候选里，优先保留有机会展示的观察。 */
+export function preferObservations(results, limit) {
+  const covered = new Set();
+  for (const item of results.slice(0, limit * 2)) {
+    if (item.entry.kind !== 'observation') continue;
+    for (const id of item.entry.sourceMemoryIds || []) covered.add(String(id));
+  }
+  const shortlist = results.filter(item => !covered.has(idOf(item.entry))).slice(0, limit);
+  const returned = new Set(shortlist.flatMap(item => item.entry.kind === 'observation' ? item.entry.sourceMemoryIds || [] : []));
+  return results.filter(item => !returned.has(idOf(item.entry)));
+}
+
 export function estimateTokens(value) {
   let units = 0;
   for (const char of String(value || '')) units += char.codePointAt(0) < 128 ? 0.25 : 0.75;
@@ -376,21 +424,13 @@ export function packBudget(results, { maxTokens = 4096, getText = item => item.e
 
 export function searchMemories(entries, query, options = {}) {
   const {
-    bank = 'default', factTypes, kinds = ['memory', 'observation'], now = Date.now(), candidateLimit = 300,
+    now = Date.now(), candidateLimit = 300, injection = false,
     limit = 10, maxTokens = 4096, queryEmbedding, getEmbedding = e => e.embedding,
-    rerankScores, window, tags, semanticThreshold = 0.3,
+    rerankScores, window, semanticThreshold = 0.3,
   } = options;
-  const kindSet = new Set(kinds);
-  const typeSet = factTypes ? new Set(Array.isArray(factTypes) ? factTypes : [factTypes]) : null;
-  const requiredTags = [...new Set([...explicitTags(query), ...(Array.isArray(tags) ? tags : tags ? [tags] : []).map(normalizeLookupTag)])];
-  const filtered = entries.filter(e => {
-    if (bank && e.bank !== bank) return false;
-    if (!kindSet.has(e.kind || 'memory')) return false;
-    if (typeSet && !typeSet.has(e.factType)) return false;
-    const ownTags = new Set((e.tags || []).map(normalizeLookupTag));
-    return requiredTags.every(tag => ownTags.has(tag));
-  });
-  const keyword = tokenize(query).length ? bm25Rank(filtered, query, { limit: candidateLimit })
+  const { filtered, requiredTags } = filterCandidates(entries, query, options);
+  const contentQuery = injection ? withoutTags(query) : query;
+  const keyword = tokenize(contentQuery).length ? bm25Rank(filtered, contentQuery, { limit: candidateLimit, injection })
     : ranked(filtered.map(entry => ({ id: idOf(entry), entry, score: 1 })).sort((a, b) => timeOf(b.entry) - timeOf(a.entry))).slice(0, candidateLimit);
   const semantic = Array.isArray(queryEmbedding) ? semanticRank(filtered, queryEmbedding, { getEmbedding, threshold: semanticThreshold, limit: candidateLimit }) : [];
   const tag = tokenize(query).length ? tagRank(filtered, query, { limit: candidateLimit }) : [];
@@ -401,8 +441,8 @@ export function searchMemories(entries, query, options = {}) {
   const boosted = applyBoosts(fused, { rerankScores, now });
   const results = packBudget(boosted, { maxTokens }).slice(0, Math.max(limit, 1));
   return {
-    results, candidates: fused.length, candidateResults: fused, queryWindow, requiredTags,
+    results, candidates: fused.length, corpusSize: filtered.length, candidateResults: fused, queryWindow, requiredTags,
     armStats: { semantic: semantic.length, keyword: keyword.length, tag: tag.length, graph: graph.length, temporal: temporal.length },
-    disabledArms: [semantic.length ? null : 'semantic', graph.length ? null : 'graph', temporal.length ? null : 'temporal'].filter(Boolean),
+    disabledArms: [Array.isArray(queryEmbedding) ? null : 'semantic', semantic.length ? null : 'graph', queryWindow ? null : 'temporal'].filter(Boolean),
   };
 }

@@ -83,6 +83,6 @@ export function activeDirectives(entries, bank = 'default', tags = []) {
   const wanted = new Set((tags || []).map(String));
   return bankMemories(entries, bank, { kinds: ['directive'] })
     .filter(e => e.payload?.enabled !== false)
-    .filter(e => !wanted.size || e.tags.some(t => wanted.has(t)))
+    .filter(e => e.tags.every(t => t === '#directive') || e.tags.some(t => t !== '#directive' && wanted.has(t)))
     .sort((a, b) => (a.payload?.priority || 100) - (b.payload?.priority || 100));
 }

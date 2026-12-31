@@ -3,10 +3,16 @@ import { createHttpServer } from '../lib/http-server.js';
 
 const tools = [{ name: 'kook_status', description: 'status', parameters: {}, execute: async () => ({ ok: true, entries: 1 }) }, { name: 'kook_retain', description: 'retain', parameters: {}, execute: async args => ({ ok: true, text: args.text }) }];
 const http = createHttpServer({ tools, authToken: 'secret', port: 0 });
+await assert.rejects(createHttpServer({ tools, port: 0 }).start({ host: '0.0.0.0' }), /httpToken/);
 const address = await http.start({ port: 0 });
 const url = path => fetch(address.url + path, { headers: { Authorization: 'Bearer secret' } });
 const health = await (await url('/healthz')).json();
 assert.equal(health.tools, 2);
+await new Promise(resolve => setTimeout(resolve, 20));
+assert.ok((await (await url('/healthz')).json()).uptimeMs > health.uptimeMs);
+tools.push({ name: 'bad', execute: async () => ({ ok: false }) });
+assert.equal((await fetch(address.url + '/v1/tools/bad', { method: 'POST', headers: { Authorization: 'Bearer secret' } })).status, 422);
+tools.pop();
 const listed = await (await url('/v1/tools')).json();
 assert.equal(listed.tools.length, 2);
 const retained = await (await url('/v1/retain')).json();

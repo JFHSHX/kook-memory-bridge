@@ -1,8 +1,6 @@
 import { searchKookMemory } from './search.js';
 import { readMemory } from './core.js';
 import { activeDirectives, resolveBankConfig } from './banks.js';
-import { observationsAreStale } from './consolidation.js';
-import { isMentalModelStale } from './mental-models.js';
 import { buildReflectPrompt, validateCitations } from './llm.js';
 
 const idOf = entry => String(entry.id || entry.msgId);
@@ -35,7 +33,7 @@ export async function runReflectAgent({
   cfg, dir, question, bank = 'default', limit = 6, maxTokens = 3000, tags = [], client,
   maxIterations = 10, decisionModel = false,
 }) {
-  const rows = [];
+  const rows = readMemory(dir);
   const toolTrace = [];
   const decisions = [];
   const seenQueries = new Set();
@@ -51,9 +49,9 @@ export async function runReflectAgent({
     seenQueries.add(query);
     const searchLimit = Math.max(1, Math.min(20, Number(limit) || 6));
     const [mm, obs, raw] = await Promise.all([
-      searchKookMemory(cfg, dir, { query, bank, kinds: ['mental_model'], limit: searchLimit, maxTokens: 3000 }),
-      searchKookMemory(cfg, dir, { query, bank, kinds: ['observation'], limit: searchLimit, maxTokens: 3000 }),
-      searchKookMemory(cfg, dir, { query, bank, kinds: ['memory'], limit: searchLimit, maxTokens }),
+      searchKookMemory(cfg, dir, { entries: rows, query, bank, kinds: ['mental_model'], limit: searchLimit, maxTokens: 3000 }),
+      searchKookMemory(cfg, dir, { entries: rows, query, bank, kinds: ['observation'], limit: searchLimit, maxTokens: 3000 }),
+      searchKookMemory(cfg, dir, { entries: rows, query, bank, kinds: ['memory'], limit: searchLimit, maxTokens }),
     ]);
     mentalModels = unique([...mentalModels, ...mm.results.map(x => x.entry)]);
     observations = unique([...observations, ...obs.results.map(x => x.entry)]);
@@ -63,9 +61,6 @@ export async function runReflectAgent({
     toolTrace.push({ tool: 'search_observations', query, iteration, resultCount: obs.results.length });
     toolTrace.push({ tool: 'recall', query, iteration, resultCount: raw.results.length });
 
-    const currentRows = readMemory(dir);
-    mentalModels = mentalModels.map(entry => ({ ...entry, stale: isMentalModelStale(entry, currentRows) }));
-    observations = observations.map(entry => ({ ...entry, stale: observationsAreStale(entry, currentRows) }));
     const evidence = unique([...mentalModels, ...observations, ...memories]);
     if (evaluator) {
       const decision = await evaluator.evaluate({ question, evidence, iteration, maxIterations: iterations });
@@ -78,16 +73,20 @@ export async function runReflectAgent({
       }
       if (decision.answerFound) break;
     }
-    if (!evaluator && evidence.length) break;
-    if (iteration === iterations) break;
-    if (!decisions.length && evidence.length) break;
-    if (evaluator && decisions.at(-1)?.done) break;
-    if (evaluator && !decisions.at(-1)?.nextQuery) break;
+    break;
   }
   if (!recalled) throw new Error('reflect agent 未执行 raw recall');
 
   const bankConfig = resolveBankConfig(rows, bank);
   const directives = activeDirectives(rows, bank, tags);
+  const directivesApplied = directives.map(idOf);
+  if (!client?.enabled) {
+    return {
+      mode: 'evidence-only', answer: null, directivesApplied,
+      evidence: { mentalModels, observations, memories }, toolTrace: toolTrace.map(t => t.tool),
+      note: '未配置 LLM，返回分层检索证据',
+    };
+  }
   const messages = buildReflectPrompt({
     question, mentalModels, observations, memories, directives, bankConfig, toolTrace,
   });
@@ -96,7 +95,7 @@ export async function runReflectAgent({
   const validation = validateCitations(answer, allowedIds);
   if (!validation.ok) throw new Error('reflect 引用了未检索 id: ' + validation.unknown.join(','));
   return {
-    answer,
+    mode: 'reflect', answer, directivesApplied,
     basedOn: allowedIds.filter(id => validation.citations.includes(id)),
     toolTrace,
     iterations: toolTrace.filter(item => item.tool === 'recall').length,

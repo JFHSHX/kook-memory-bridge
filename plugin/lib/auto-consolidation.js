@@ -4,7 +4,7 @@ import path from 'node:path';
 const iso = value => value ? new Date(value).toISOString() : null;
 const time = value => value ? Date.parse(value) : 0;
 const initialState = () => ({
-  version: 1, pending: 0, lastAttemptAt: null, lastSuccessAt: null,
+  version: 2, pending: 0, pendingByBank: {}, lastAttemptAt: null, lastSuccessAt: null,
   lastError: null, lastErrorAt: null, consecutiveFailures: 0, nextRetryAt: null,
   totalRuns: 0, totalFailures: 0, lastDurationMs: null, lastResult: null,
 });
@@ -28,6 +28,8 @@ export class AutoConsolidation {
     try {
       const state = { ...initialState(), ...JSON.parse(fs.readFileSync(this.stateFile, 'utf8')) };
       state.pending = Math.max(0, Math.floor(Number(state.pending) || 0));
+      if (state.pending && !Object.keys(state.pendingByBank).length) state.pendingByBank = { default: state.pending };
+      state.version = 2;
       return state;
     } catch { return initialState(); }
   }
@@ -64,11 +66,13 @@ export class AutoConsolidation {
     return this.status();
   }
 
-  notify(count) {
+  notify(count, bank = 'default') {
     const added = Math.max(0, Math.floor(Number(count) || 0));
     if (!added) return this.status();
     const state = this.read();
     state.pending += added;
+    const previous = Object.hasOwn(state.pendingByBank, bank) ? state.pendingByBank[bank] : 0;
+    state.pendingByBank = { ...state.pendingByBank, [bank]: previous + added };
     this.write(state);
     this.emit('auto_consolidation_pending', { added, pending: state.pending, threshold: this.threshold });
     this.schedule();
@@ -91,16 +95,20 @@ export class AutoConsolidation {
   run() {
     if (this.inFlight) return this.inFlight;
     if (!this.started || this.read().pending < this.threshold) return Promise.resolve(null);
-    const batch = this.read().pending;
+    const { pending: batch, pendingByBank } = this.read();
     const startedAt = Date.now();
     const attempt = { ...this.read(), lastAttemptAt: new Date(startedAt).toISOString(), totalRuns: this.read().totalRuns + 1 };
     this.write(attempt);
     this.emit('auto_consolidation_start', { pending: batch, run: attempt.totalRuns });
     this.inFlight = (async () => {
       try {
-        const result = await this.runCallback();
+        const result = await this.runCallback(Object.keys(pendingByBank));
         const latest = this.read();
         latest.pending = Math.max(0, latest.pending - batch);
+        for (const [bank, count] of Object.entries(pendingByBank)) {
+          latest.pendingByBank[bank] -= count;
+          if (!latest.pendingByBank[bank]) delete latest.pendingByBank[bank];
+        }
         latest.lastSuccessAt = new Date().toISOString();
         latest.lastError = null;
         latest.lastErrorAt = null;

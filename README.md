@@ -2,7 +2,19 @@
 
 [English README](README.en.md) · [Hindsight 功能矩阵](docs/hindsight-feature-matrix.md) · [验证记录](docs/verification.md) · [质量优化](docs/quality-optimization.md) · [交接说明](docs/handoff.md)
 
-KOOK 加密长期记忆引擎，复刻 [vectorize-io/hindsight](https://github.com/vectorize-io/hindsight) 的核心记忆循环。**KOOK 是唯一事实源，本地索引和向量都只是可重建缓存**；日期与标签明文，正文使用 AES-256-GCM。
+KOOK 加密长期记忆引擎，参考 [Hindsight](https://github.com/hindsightai/hindsight) 的检索与证据筛选。**KOOK 保存加密记忆，本地索引和向量可以重建**。日期和标签以明文展示，正文使用 AES-256-GCM。
+
+## 排查记忆噪声
+
+DSH 自动注入默认关闭固定画像，摘要与普通记忆接受相同的相关性检查。MCP 和 HTTP 可调用 `kook_recall` 并指定 `relevantOnly=true`。普通召回仍可核对原始记录。详见[降噪参数、验证数据与适用边界](docs/relevance.md)。
+
+```bash
+npm run test:relevance
+node cli.js explain "为什么需要切换构建工具？"
+node cli.js recall "为什么需要切换构建工具？" default --relevant-only
+```
+
+`explain` 需要已有本地索引，只输出离线检索诊断。`count` 是本次返回数，`entries` 是本地索引总行数。用 `node cli.js rebuild --dry-run` 扫描云端并验证可解密数量，保留现有索引。缺少索引时，首次写入或召回需要先从 KOOK 读取历史。
 
 ## 已实现
 
@@ -102,6 +114,7 @@ dsh plugin --profile web add ~/.dsh/dsh-go/plugins/kook-memory-bridge
 
 ```bash
 node standalone/index.mjs --status
+node standalone/index.mjs --once dry-run
 node standalone/index.mjs --once delta
 node standalone/index.mjs --once full
 node standalone/index.mjs --daemon

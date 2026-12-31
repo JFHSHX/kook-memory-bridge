@@ -4,8 +4,8 @@ const crypto = require('./crypto');
 const kookMod = require('./kook');
 const store = require('./store');
 
-// TODO: 接入 tg-memory-bridge 的 Memory Defense（30+ 类 redact）后再启用拦截
-const defense = { check: (t) => ({ ok: true, text: t }) };
+const { applyDefense } = require('../plugin/lib/defense.cjs');
+const defense = { check: text => ({ ok: true, ...applyDefense(text) }) };
 
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
@@ -20,7 +20,10 @@ const dateOf = ts => new Date(Number(ts) || Date.now()).toISOString().slice(0, 1
 
 // 日期与标签明文，正文密文；兼容早期只有一行 kmb1 密文的消息。
 function formatMessage(entry, text, key) {
-  return '[' + (entry.date || dateOf(entry.ts)) + '] ' + normalizeTags(entry.tags).join(' ')
+  const tags = normalizeTags(entry.tags).join(' ');
+  if (/[\r\n]/.test(tags)) throw new Error('明文标签不能换行');
+  applyDefense(tags, { action: 'block' });
+  return '[' + (entry.date || dateOf(entry.ts)) + '] ' + tags
     + '\n' + crypto.encrypt(text, key);
 }
 
@@ -43,7 +46,7 @@ function parseMessage(content, key) {
 // 密钥解析：passphrase（scrypt 派生，优先）> 随机 key
 function resolveKeyHex(cfg) {
   if (cfg.passphrase) {
-    if (!cfg.kdfSalt) throw new Error('config 有 passphrase 但缺 kdfSalt；删掉 kdfSalt 字段重跑一次即可自动补齐');
+    if (!cfg.kdfSalt) throw new Error('请恢复 passphrase 对应的原 kdfSalt');
     return crypto.deriveKeyHex(cfg.passphrase, cfg.kdfSalt, cfg.kdf);
   }
   if (cfg.key) return cfg.key;

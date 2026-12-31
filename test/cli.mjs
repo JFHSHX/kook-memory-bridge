@@ -13,6 +13,25 @@ const recall = spawnSync(process.execPath, ['cli.js', 'recall', '共用引擎'],
 assert.equal(recall.status, 0, recall.stderr);
 assert.ok(recall.stdout.includes('cli-1'));
 assert.ok(recall.stdout.includes('CLI 与 MCP 共用引擎测试'));
+const explain = spawnSync(process.execPath, ['cli.js', 'explain', '共用引擎'], { env, encoding: 'utf8' });
+assert.equal(explain.status, 0, explain.stderr);
+assert.deepEqual(JSON.parse(explain.stdout).resultIds, ['cli-1']);
+assert.ok(!explain.stdout.includes('共用引擎'));
+assert.deepEqual(fs.readdirSync(dir), ['index.jsonl']);
+const dry = spawnSync(process.execPath, ['standalone/index.mjs', '--once', 'dry-run'], {
+  env: { PATH: process.env.PATH, KOOK_MEMORY_HOME: dir }, encoding: 'utf8',
+});
+assert.equal(dry.status, 0, dry.stderr);
+assert.deepEqual(fs.readdirSync(dir), ['index.jsonl']);
+const lock = path.join(dir, 'scheduler-state.json.lock');
+const owner = JSON.stringify({ pid: process.pid });
+fs.writeFileSync(lock, owner);
+const locked = spawnSync(process.execPath, ['standalone/index.mjs', '--daemon'], {
+  env: { PATH: process.env.PATH, KOOK_MEMORY_HOME: dir, KOOK_BOT_TOKEN: 'mock' }, encoding: 'utf8', timeout: 3000,
+});
+assert.equal(locked.status, 1);
+assert.match(locked.stdout, /另一个独立调度进程/);
+assert.equal(fs.readFileSync(lock, 'utf8'), owner);
 const usage = spawnSync(process.execPath, ['cli.js'], { cwd: path.resolve('.'), env, encoding: 'utf8' });
 assert.ok(usage.stdout.includes('reflect'));
 const invalid = spawnSync(process.execPath, ['cli.js', 'retain', ' '], { cwd: path.resolve('.'), env, encoding: 'utf8' });
