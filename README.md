@@ -8,7 +8,7 @@ KOOK 加密长期记忆引擎，参考 [Hindsight](https://github.com/hindsighta
 
 在当前 MCP 会话调用 `kook_status({"localOnly":true})` 查看实际进程的 `version`、索引分类和注入上限。运行 `node cli.js version` 查看该目录的代码版本。两者不同请核对 MCP 的启动路径并重启对应进程。历史发布记录只能说明当时发布过什么。
 
-见[当前开发版交接与验收](docs/runtime-and-evidence.md)，包含事实时效、观察核实、对账、备份和离线评测。
+见 [v0.5.4 升级与验收](docs/runtime-and-evidence.md)，包含事实时效、观察核实、对账、备份和离线评测。
 
 ## 本地控制台
 
