@@ -7,6 +7,7 @@ import {
 import { encodeUnit, decodeUnit, normalizeUnit } from './units.js';
 import { applyDefense } from './defense.js';
 import { withIndexLock } from './retain-lock.js';
+import { scanChannels } from './sync.js';
 import { compareIndex, previewRevision } from './reconcile.js';
 
 export const MAX_TEXT = 3500;
@@ -408,36 +409,24 @@ export function cacheStamp(dir) {
   return s && `${s.ino}:${s.mtimeNs}:${s.size}`;
 }
 
-/**
- * 从 KOOK 全量重建缓存。只有完整分页结束后才原子替换 index.jsonl；
- * 中途网络失败不会破坏旧缓存。id 永远等于 msgId，因此换机/重建后定位不变。
- */
-export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dryRun = false, allowEmpty = false, expectedPreview } = {}) {
+// A recent sync only merges messages down to the last known head. Old edits
+// and deletions are resolved by a full reconciliation, at least every 24 h
+// when sync is requested. A changed or missing snapshot forces a full scan.
+export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dryRun = false, allowEmpty = false, expectedPreview, incremental = false } = {}) {
   if (![pageSize, maxPages].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('分页参数必须是正整数');
   const previous = cacheStamp(dir);
   const state = readState(dir);
   requireChannel(cfg, state);
   const channels = channelList(cfg, state);
   const key = resolveKey(cfg);
-  const seen = new Map();
-  for (const channelId of channels) {
-    let cursor = '';
-    for (let page = 0; page < maxPages; page++) {
-      const data = await kook.list(cfg, channelId, { pageSize, msgId: cursor, flag: 'before' });
-      const items = data?.items;
-      if (!Array.isArray(items) || items.some(item => !item?.id || typeof item.content !== 'string')) {
-        throw new Error('KOOK 分页响应不完整，重建已中止且旧缓存未改动');
-      }
-      for (const item of items) seen.set(String(item.id), item);
-      if (items.length < pageSize) break;
-      const oldest = items.reduce((a, b) => Number(a.create_at || 0) <= Number(b.create_at || 0) ? a : b);
-      const next = String(oldest.id || '');
-      if (!next || next === cursor) throw new Error('KOOK 历史分页游标未前进，重建已中止且旧缓存未改动');
-      cursor = next;
-      if (page === maxPages - 1) throw new Error(`历史超过 ${maxPages * pageSize} 条，重建已中止且旧缓存未改动`);
-    }
-  }
-
+  const age = Date.now() - Date.parse(state.lastFullRebuildAt);
+  const canMerge = incremental && previous && previous === state.syncStamp && age >= 0 && age < 86400000 &&
+    Array.isArray(state.syncHeads) && state.syncHeads.length === channels.length &&
+    channels.every(ch => state.syncHeads.some(h => h?.channel === ch && h.id)) && state.syncCheck;
+  const scan = await scanChannels({ channels, pageSize, maxPages, anchors: canMerge ? state.syncHeads : undefined,
+    unchanged: () => cacheStamp(dir) === previous, list: (id, options) => kook.list(cfg, id, options) });
+  const { seen } = scan;
+  const syncMode = scan.incremental ? 'incremental' : 'full';
   const rows = [];
   const errors = [];
   let nonMemory = 0;
@@ -461,13 +450,19 @@ export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dr
       errors.push({ msgId, error: String(error?.message || error).slice(0, 160) });
     }
   }
+  if (scan.incremental) {
+    const fresh = new Set(rows.map(row => row.msgId));
+    for (const row of readMemory(dir)) if (!fresh.has(row.msgId)) rows.push(row);
+  }
   rows.sort((a, b) => a.ts - b.ts || a.msgId.localeCompare(b.msgId));
   const summary = {
+    syncMode, retries: scan.retries, lastFullRebuildAt: state.lastFullRebuildAt || null,
+    ...(scan.incremental && { warning: '仅合并近期消息，旧消息修改和删除需完整对账' }),
     ok: true, channelId: channels[0], channels, scanned: seen.size, imported: rows.length,
     non_memory: nonMemory, failed: errors.length, errors: errors.slice(0, 10),
     cache: path.join(dir, 'index.jsonl'), dryRun, committed: false,
   };
-  const revision = previewRevision(seen, channels, previous);
+  const revision = previewRevision(seen, [syncMode, ...channels], previous);
   if (!errors.length && (dryRun || expectedPreview)) {
     try {
       // Compare using readMemory's defaults for legacy records.
@@ -482,6 +477,15 @@ export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dr
     }
   }
   let reason = '';
+  // Even an empty channel or a page of non-memory messages must not cause
+  // the existing local plaintext to be archived under an unrelated key.
+  if (previous && state.syncCheck && !errors.length) {
+    try {
+      if (decryptBody(state.syncCheck, key) !== 'sync-v1') throw new Error();
+    } catch {
+      reason = '原索引密钥校验失败，请恢复原密钥或在新目录中完整重建';
+    }
+  }
   if (errors.length) reason = `${errors.length} 条记忆解密或解析失败，请检查密钥和消息`;
   else if (expectedPreview !== undefined && revision !== expectedPreview) reason = '频道或索引已变化，请重新预检';
   else if (cacheStamp(dir) !== previous) reason = '重建期间缓存已改变，请重试';
@@ -500,13 +504,28 @@ export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dr
   return withIndexLock(dir, () => {
     if (cacheStamp(dir) !== previous) throw new Error('提交前缓存已改变，旧缓存未改动');
     const current = readState(dir);
-    if (previous && expectedPreview) {
-      const index = fs.readFileSync(summary.cache, 'utf8');
+    const original = previous && fs.readFileSync(summary.cache);
+    if (original) {
+      const index = original.toString('utf8');
+      if (!Buffer.from(index).equals(original)) throw new Error('原索引非 UTF-8，无法完整备份，旧缓存未改动');
       summary.backup = saveRecovery(dir, key, 'index', { index, state: current });
-      if (readRecovery(dir, key, summary.backup).data.index !== index) throw new Error('备份校验失败，旧缓存未改动');
+      const copy = readRecovery(dir, key, summary.backup).data;
+      if (copy.index !== index || JSON.stringify(copy.state) !== JSON.stringify(current)) {
+        throw new Error('备份校验失败，旧缓存未改动');
+      }
     }
+    const now = new Date().toISOString();
+    if (!scan.incremental) summary.lastFullRebuildAt = now;
     writeMemory(dir, rows);
-    writeState(dir, { ...current, channelId: channels[0], channels, lastRebuildAt: new Date().toISOString(), cacheCount: rows.length });
+    try {
+      writeState(dir, { ...current, channelId: channels[0], channels, lastRebuildAt: now, cacheCount: rows.length,
+        lastFullRebuildAt: summary.lastFullRebuildAt, syncStamp: cacheStamp(dir),
+        syncCheck: encryptBody('sync-v1', key), syncHeads: scan.heads.map(({ channel, id }) => ({ channel, id })) });
+    } catch (error) {
+      if (original) writePrivate(summary.cache, original);
+      else fs.unlinkSync(summary.cache);
+      throw error;
+    }
     diag(dir, 'rebuild', { channels: channels.length, scanned: seen.size, imported: rows.length, failed: 0 });
     return { ...summary, committed: true };
   });
@@ -516,15 +535,16 @@ export function saveRecovery(dir, key, type, data) {
   const id = type + '-' + Date.now() + '-' + randomBytes(6).toString('hex');
   const folder = path.join(dir, 'recovery');
   fs.mkdirSync(folder, { mode: 0o700, recursive: true });
+  if (!fs.lstatSync(folder).isDirectory()) throw new Error('备份路径必须为本地目录');
   writePrivate(path.join(folder, id + '.kmb'), encryptBody(JSON.stringify({ id, type, data }), key));
   return id;
 }
 
 export function readRecovery(dir, key, id) {
-  if (!/^(index|memory)-\d+-[a-f0-9]{12}$/.test(id)) throw new Error('备份编号无效');
+  if (typeof id !== 'string' || !/^(index|memory)-\d+-[a-f0-9]{12}$/.test(id)) throw new Error('备份编号无效');
   const encrypted = fs.readFileSync(path.join(dir, 'recovery', id + '.kmb'), 'utf8');
   const archive = JSON.parse(decryptBody(encrypted, key));
-  if (archive.id !== id) throw new Error('备份编号不一致');
+  if (archive.id !== id || !id.startsWith(archive.type + '-')) throw new Error('备份编号不一致');
   return archive;
 }
 

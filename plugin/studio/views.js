@@ -83,6 +83,43 @@ export function shell({ data: d, page, theme, collapsed }) {
   </div>`;
 }
 
+function evidencePanel(row) {
+  const action = (name, label, id) =>
+    button(
+      'evidence',
+      name === 'link' ? 'check' : 'refresh-cw',
+      label,
+      'secondary',
+      JSON.stringify([name, row.id, id]),
+    );
+  if (row.origin === 'linked')
+    return `<h3>已核对的来源修订</h3>
+    ${(row.sourceRevisions || []).map((s) => `<small>${esc(s.id)} · ${esc(s.revision)}</small>`).join('')}
+    ${action('undo', '撤销来源关联')}`;
+  if (!row.evidenceCandidates) return '';
+  const split = new Intl.Segmenter('zh', { granularity: 'word' });
+  const terms = new Set([...split.segment(row.text)].map((t) => t.segment.toLowerCase()));
+  const diff = (text) =>
+    [...split.segment(text)]
+      .map(({ segment, isWordLike }) =>
+        isWordLike && !terms.has(segment.toLowerCase()) ? `<mark>${esc(segment)}</mark>` : esc(segment),
+      )
+      .join('');
+  return `<h3>核对原始事实</h3><small>仅推荐同库的有效事实。高亮词只出现在候选原文中，请核对时间和语义。</small>
+    ${
+      row.evidenceCandidates
+        .map(
+          (source) => `<article class="evidence-card">
+    <small>${time(source.ts, true)} · ${esc(source.id)}</small>
+    <div>${diff(source.text)}</div>
+    <small>${esc(source.reasons.join(' · '))}</small>
+    <div class="toolbar">${action('link', '关联为来源', source.id)}${action('dismiss', '驳回', source.id)}</div></article>`,
+        )
+        .join('') || '<p>暂无匹配的原始事实。可以保留待核实状态。</p>'
+    }
+    ${row.dismissed ? action('reset', '恢复候选') : ''}`;
+}
+
 function listToolbar(state) {
   return `<div class="list-tools">
     <label class="input-icon">${icon('search', 17)}<input id="query" type="search" aria-label="在当前页面搜索" placeholder="搜索正文、实体或标签" value="${esc(state.query)}"></label>
@@ -175,6 +212,8 @@ export function resultsView(state) {
           button('goto', 'cloud-sync', '数据同步', 'secondary', 'sync'),
         );
   if (sort === 'asc') filtered.reverse();
+  const grouped = page === 'library' && type === 'unverified' && !query.trim();
+  if (grouped) filtered.sort((a, b) => (a.reviewGroup || '').localeCompare(b.reviewGroup || '', 'zh'));
   let prev = '';
   return (
     counter(total, '条记忆') +
@@ -183,8 +222,9 @@ export function resultsView(state) {
       .slice(0, limit)
       .map((m) => {
         const date = time(m.ts, true).split(' ')[0];
-        const title = page === 'timeline' && date !== prev ? `<h3>${date}</h3>` : '';
-        prev = date;
+        const label = grouped ? m.reviewGroup : page === 'timeline' ? date : '';
+        const title = label && label !== prev ? `<h3>${esc(label)}</h3>` : '';
+        prev = label;
         return title + memoryRow(m);
       })
       .join('') +
@@ -376,9 +416,10 @@ function syncView(state) {
   return `<h2>索引与频道</h2><p class="muted">${d.demo ? '演示使用临时模拟频道，退出服务后清空。' : '预检读取所有已配置频道，验证消息能否用当前密钥解密。'}</p>
   <section class="panel settings-panel">
     <h3>${icon('hard-drive')}本地索引</h3>
-    <div class="metrics">${metric('全部库 · 索引行', d.index.present ? d.index.total : null)}${metric('当前库 · 原始记忆', d.memories.filter((m) => m.kind === 'memory').length)}${metric('当前库 · 观察', d.memories.filter((m) => m.kind === 'observation').length)}${metric('当前库 · 心智模型', d.models.length)}</div>
+    <div class="metrics">${metric(d.index.scoped ? '授权库 · 索引行' : '全部库 · 索引行', d.index.present ? d.index.total : null)}${metric('当前库 · 原始记忆', d.memories.filter((m) => m.kind === 'memory').length)}${metric('当前库 · 观察', d.memories.filter((m) => m.kind === 'observation').length)}${metric('当前库 · 心智模型', d.models.length)}</div>
     <p>上次重建　${time(d.index.lastRebuildAt, true)}　${d.index.lastRebuildEntries != null ? num(d.index.lastRebuildEntries) + ' 行' : ''}</p>
-    <p>索引行数包含全部库的记忆、观察、模型、文档分块与配置。${esc(d.index.error)}</p>
+    <p>最近完整对账　${time(d.index.lastFullRebuildAt, true)}</p>
+    <p>索引行数包含可见库的记忆、观察、模型、文档分块与配置。${esc(d.index.error)}</p>
   </section>
   <section class="panel settings-panel">
     <h3>${icon('scan-search')}当前库 · 记忆质量</h3>
@@ -396,6 +437,7 @@ function syncView(state) {
     ${
       preview
         ? `<div class="metrics">${metric('扫描消息', preview.scanned)}${metric('可导入', preview.imported)}${metric('普通消息', preview.non_memory)}${metric('失败', preview.failed)}</div>
+    <p>${preview.syncMode === 'incremental' ? '近期合并 · ' + esc(preview.warning) : '完整对账'}${preview.retries ? ' · 已重试 ' + preview.retries + ' 次' : ''}</p>
     <p>${preview.ok ? '预检完成 · ' + time(preview.at) : esc(preview.error)} ${esc(preview.diffError)}</p>
     ${
       diff
@@ -405,7 +447,7 @@ function syncView(state) {
     }`
         : '<p>先预检，核对可导入数量后再重建。重建将替换所有记忆库的本地索引。</p>'
     }
-    <div class="toolbar">${button('preview', 'scan-search', '预检频道', 'secondary')}<button class="primary" data-action="rebuild" ${ready ? '' : 'disabled'}>${icon('refresh-cw', 16)}重建本地索引</button></div>
+    <div class="toolbar">${button('preview', 'scan-search', '预检频道', 'secondary')}${button('preview-recent', 'refresh-cw', '预检近期消息', 'secondary')}<button class="primary" data-action="rebuild" ${ready ? '' : 'disabled'}>${icon('refresh-cw', 16)}${preview?.syncMode === 'incremental' ? '合并近期消息' : '重建本地索引'}</button></div>
   </section>`
     }`;
 }
@@ -551,7 +593,13 @@ export function detail(row, state) {
     ['失效时间', row.retrieval?.validUntil && time(row.retrieval.validUntil, true)],
     [
       '观察来源',
-      { manual: '直接记录', derived: '原始事实', reviewed: '人工核实', unknown: '缺少证据 ID' }[row.origin],
+      {
+        manual: '直接记录',
+        derived: '原始事实',
+        reviewed: '人工核实',
+        linked: '人工关联来源',
+        unknown: '缺少证据 ID',
+      }[row.origin],
     ],
     ['关键词', row.retrieval?.keywords?.join('、')],
     ['上下文', row.context],
@@ -567,6 +615,7 @@ export function detail(row, state) {
       ${button('copy', 'copy', '复制原文', 'icon-btn', row.id)}
       ${data.readOnly ? '' : button('edit', 'pencil', '编辑', 'secondary', row.id) + button('delete', 'trash', '删除', 'icon-btn danger', row.id)}</div>
     ${!data.readOnly && (row.state === 'unverified' || row.origin === 'reviewed') ? button('review', 'check', row.origin === 'reviewed' ? '撤销核实' : '人工核实此观察', 'secondary', row.id) : ''}
+    ${!data.readOnly ? evidencePanel(row) : ''}
     ${
       row.entities.length
         ? `<h3>关联实体</h3><div class="chips">${entitiesOf(row)

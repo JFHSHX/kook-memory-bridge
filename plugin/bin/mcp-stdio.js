@@ -3,7 +3,7 @@ import readline from 'node:readline';
 import { __internals } from '../lib/index.js';
 import { createMcpHandler } from '../lib/mcp.js';
 
-const tools = __internals.buildTools({});
+const tools = __internals.buildClientTools({});
 const handle = createMcpHandler(tools);
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let queue = Promise.resolve();

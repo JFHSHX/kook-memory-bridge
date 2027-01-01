@@ -440,6 +440,33 @@ async function runAction(name, el, value) {
         ),
       );
       break;
+    case 'evidence':
+    case 'apply-evidence': {
+      const [action, id, sourceId] = JSON.parse(value);
+      const row = d.memories.find((r) => r.id === id);
+      const source = row.evidenceCandidates?.find((f) => f.id === sourceId);
+      const title = {
+        link: '确认原文支持这条观察',
+        dismiss: '驳回该候选修订',
+        reset: '恢复全部候选',
+        undo: '撤销人工关联',
+      }[action];
+      if (name === 'evidence')
+        return confirmAction(
+          title + '？',
+          action === 'link'
+            ? '将记录来源及修订号，允许该观察参与自动注入。来源变化后需重新核对。'
+            : action === 'undo'
+              ? '观察将回到待核实列表，退出自动注入。'
+              : '只更新候选列表，观察仍待核实。',
+          'apply-evidence',
+          title,
+          value,
+        );
+      const evidence = { action };
+      if (source) evidence.sources = [{ id: source.id, revision: source.revision }];
+      return commit('tools/kook_edit', { id, expectedRevision: row.revision, evidence }, '已更新来源核实状态');
+    }
     case 'review': {
       const undo = d.memories.find((m) => m.id === value).origin === 'reviewed';
       return confirmAction(
@@ -493,8 +520,14 @@ async function runAction(name, el, value) {
       break;
     case 'refresh-model':
       return commit('tools/kook_mental_model', { action: 'refresh', modelId: value }, '模型刷新完成');
+    case 'preview-recent':
     case 'preview': {
-      const result = await api('rebuild', { dryRun: true }, { acceptFailure: true });
+      state.preview = null;
+      const result = await api(
+        'rebuild',
+        { dryRun: true, incremental: name === 'preview-recent' },
+        { acceptFailure: true },
+      );
       state.preview = { ...result, at: Date.now() };
       if (state.page === 'sync') render();
       else notice(result.ok ? '预检完成，请前往数据同步查看。' : result.error, !result.ok);
@@ -502,14 +535,23 @@ async function runAction(name, el, value) {
     }
     case 'rebuild':
       confirmAction(
-        '重建全部本地索引？',
-        `将重新扫描全部频道，并原子替换本地索引。最近预检可导入 ${state.preview.imported} 行。`,
+        state.preview.syncMode === 'incremental' ? '合并近期消息？' : '重建全部本地索引？',
+        state.preview.warning ||
+          `将重新扫描全部频道，并原子替换本地索引。最近预检可导入 ${state.preview.imported} 行。`,
         'apply-rebuild',
         '确认重建',
       );
       break;
     case 'apply-rebuild':
-      return commit('rebuild', { dryRun: false, expectedPreview: state.preview.previewId }, '本地索引已重建');
+      return commit(
+        'rebuild',
+        {
+          dryRun: false,
+          incremental: state.preview.syncMode === 'incremental',
+          expectedPreview: state.preview.previewId,
+        },
+        '本地索引已重建',
+      );
     default:
       graph?.action(name, el);
   }

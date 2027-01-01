@@ -63,6 +63,16 @@ try {
     'KOOK 记忆库现在是 0.4.1 吗？',
     'KOOK 现在是什么版本',
     'current version of kook memory bridge?',
+    'KOOK 记忆库目前用的是什么版本？',
+    '我刚重启，KOOK 记忆库加载的是哪个版本？',
+    '重启之后 KOOK 记忆库是哪个版本？',
+    'KOOK 的记忆桥目前使用的版本',
+    'KOOK 记忆库重启后加载的版本',
+    '本机 KOOK 插件正在跑什么版本？',
+    'KOOK MCP 已安装的版本',
+    'KOOK Memory Bridge installed version',
+    '现在记忆库是哪一个版本？',
+    'KOOK 记忆库当前版本和 GitHub 发布版一致吗？',
   ]) {
     const r = (await ask(query)).result;
     assert.equal(r.structuredContent.runtime.version, version, query);
@@ -71,6 +81,7 @@ try {
     assert.ok((await __internals.buildInjection(dir, query)).includes(version));
   }
   assert.equal(await __internals.buildInjection(dir, 'KOOK 版本号', { autoInject: false }), '');
+  assert.equal((await run('recall', { query: 'KOOK 目前版本和发布版一样吗？' })).releaseVerified, false);
   for (const query of [
     'KOOK 客户端版本',
     'KOOK 记忆库 v0.4.1 发布记录',
@@ -79,6 +90,21 @@ try {
     'KOOK 记忆库之前的版本',
     'KOOK 记忆库里记录的 Node.js 版本',
     'KOOK 记忆库 v0.4.1 修了哪些问题？',
+    '我的其他项目 Atlas 记忆库版本号是多少？',
+    'Orion 记忆桥版本',
+    '其他项目记忆库目前用的版本',
+    'KOOK SDK 使用什么版本？',
+    'KOOK 记忆库使用的 Node 版本',
+    'KOOK 记忆库最新版本',
+    'KOOK 机器人当前的版本？',
+    '上次重启 KOOK 是哪个版本',
+    'KOOK 版本发布历史',
+    'KOOK 客户端版本和 GitHub 一致吗？',
+    'KOOK 记忆库 api version',
+    'KOOK 记忆桥版本兼容吗',
+    '记忆库旧版发布记录',
+    '青松记忆库版本号是多少？',
+    '我的星辰记忆桥当前的版本',
   ]) {
     assert.equal(runtimeQuestion(query), false, query);
   }

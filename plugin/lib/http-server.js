@@ -8,6 +8,7 @@ import { runtime, version } from './identity.js';
 import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
 import { workspaceSnapshot } from './workspace.js';
+import { assertBankId } from './banks.js';
 
 const assets = new Map([
   ['index.html', 'text/html'], ['studio.css', 'text/css'], ['icons.svg', 'image/svg+xml'],
@@ -48,6 +49,21 @@ export function createHttpServer({ tools, workspace, authToken = '', readToken =
   const admin = String(authToken || '').trim();
   const reader = String(readToken || (workspace && !workspace.demo && (workspace.cfg?.httpReadToken || process.env.KOOK_HTTP_READ_TOKEN)) || '').trim();
   let token = admin;
+  const readers = new Map();
+  function registerReader(credential, banks) {
+    if (typeof credential !== 'string' || !credential.trim() || /\s/.test(credential) || readers.has('Bearer ' + credential))
+      throw new Error('只读令牌必须有效且不能重复');
+    if (banks !== undefined && (!Array.isArray(banks) || !banks.length ||
+        banks.some(b => typeof b !== 'string' || !b || assertBankId(b) !== b))) throw new Error('只读授权需要非空库名列表');
+    readers.set('Bearer ' + credential, banks && [...new Set(banks)]);
+  }
+  const readerCfg = workspace && !workspace.demo ? workspace.cfg || {} : {};
+  if (reader) registerReader(reader, readerCfg.httpReadBanks !== undefined ? readerCfg.httpReadBanks :
+    (workspace && !workspace.demo ? process.env.KOOK_HTTP_READ_BANKS?.split(',').map(b => b.trim()) : undefined));
+  if (readerCfg.httpReaders !== undefined) {
+    if (!Array.isArray(readerCfg.httpReaders)) throw new Error('httpReaders 必须为数组');
+    for (const entry of readerCfg.httpReaders) registerReader(entry?.token, entry?.banks ?? []);
+  }
   const registry = typeof tools === 'function' ? tools : () => tools;
   const find = name => registry().find(def => def.name === name);
   const execute = async (name, args) => {
@@ -102,16 +118,19 @@ export function createHttpServer({ tools, workspace, authToken = '', readToken =
       if (workspace && !admin && !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '')) {
         return send(403, { ok: false, error: '请通过本机地址访问控制台' });
       }
-      const readOnly = !!reader && req.headers.authorization === 'Bearer ' + reader;
+      const readOnly = readers.has(req.headers.authorization);
+      const allowed = readers.get(req.headers.authorization);
+      const forbidden = () => send(403, { ok:false, error:'无权访问该库' });
       if (token && !readOnly && req.headers.authorization !== 'Bearer ' + token) return send(401, { ok: false, error: 'unauthorized' });
       const pageRequest = workspace && req.method === 'POST' && url.pathname === '/v1/workspace/page';
       if (readOnly && !pageRequest && (req.method !== 'GET' || !['/healthz','/v1/workspace'].includes(url.pathname))) {
         return send(403, { ok: false, error: '只读会话仅可浏览本地索引' });
       }
       if (workspace && req.method === 'GET' && url.pathname === '/v1/workspace') {
+        if (allowed && url.searchParams.getAll('bank').some(b => !allowed.includes(b))) return forbidden();
         const options = { projection: url.searchParams.get('projection') ?? 'full',
           id: url.searchParams.get('id'), modelId: url.searchParams.get('modelId') };
-        return send(200, { ...workspaceSnapshot(workspace, url.searchParams.get('bank'), options), readOnly });
+        return send(200, { ...workspaceSnapshot(workspace, url.searchParams.get('bank'), options, allowed, readOnly), readOnly });
       }
       if (req.method === 'GET' && url.pathname === '/healthz') return send(200, { ok: true, status: 'ok', runtime, version, tools: registry().length, uptimeMs: Date.now() - started });
       if (req.method === 'GET' && url.pathname === '/v1/status') return send(200, await execute('kook_status', { localOnly: url.searchParams.get('localOnly') === 'true' }));
@@ -142,7 +161,11 @@ export function createHttpServer({ tools, workspace, authToken = '', readToken =
       let args = {};
       if (chunks.length) { try { args = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return send(400, { ok: false, error: 'invalid JSON' }); } }
       if (!args || Array.isArray(args) || typeof args !== 'object') return send(400, { ok: false, error: 'JSON object required' });
-      if (pageRequest) return send(200, workspaceSnapshot(workspace, args.bank, { ...args, projection: 'page' }));
+      if (pageRequest) {
+        if (allowed && (args.bank !== undefined && !allowed.includes(args.bank) ||
+            url.searchParams.getAll('bank').some(b => !allowed.includes(b)))) return forbidden();
+        return send(200, workspaceSnapshot(workspace, args.bank, { ...args, projection: 'page' }, allowed, readOnly));
+      }
       if (req.method === 'POST' && url.pathname === '/v1/retain') return send(200, await execute('kook_retain', args));
       if (req.method === 'POST' && url.pathname === '/v1/recall') return send(200, await execute('kook_recall', args));
       if (req.method === 'POST' && url.pathname === '/v1/reflect') return send(200, await execute('kook_reflect', args));
@@ -153,9 +176,20 @@ export function createHttpServer({ tools, workspace, authToken = '', readToken =
       if (req.method === 'POST' && url.pathname === '/v1/mental-models') return send(200, await execute('kook_mental_model', { action: 'create', ...args }));
       if (req.method === 'POST' && url.pathname.startsWith('/v1/mental-models/') && url.pathname.endsWith('/refresh')) return send(200, await execute('kook_mental_model', { action: 'refresh', modelId: url.pathname.split('/')[3], ...args }));
       if (req.method === 'DELETE' && url.pathname.startsWith('/v1/mental-models/')) return send(200, await execute('kook_mental_model', { action: 'delete', modelId: url.pathname.split('/')[3], ...args }));
-      if (req.method === 'POST' && url.pathname.startsWith('/v1/tools/')) return send(200, await execute(url.pathname.split('/')[3], args));
+      if (req.method === 'POST' && url.pathname.startsWith('/v1/tools/')) {
+        const name = url.pathname.split('/')[3];
+        if (['kook_edit','kook_forget'].includes(name) &&
+            (req.headers['x-kook-client'] === 'coordinated' || workspace?.cfg?.requireWriteRevision === true) &&
+            (!args.expectedRevision || !(args.id || args.msgId))) {
+          return send(422, { ok: false, error: '编辑和删除必须提供 ID 和 expectedRevision' });
+        }
+        return send(200, await execute(name, args));
+      }
       return send(404, { ok: false, error: 'not found' });
-    } catch (error) { return send(500, { ok: false, error: clean(error.message) }); }
+    } catch (error) {
+      if (error.code === 'REVISION_CONFLICT') return send(409, { ok: false, error: clean(error.message), code: error.code });
+      return send(500, { ok: false, error: clean(error.message) });
+    }
   });
   return {
     server,
@@ -164,7 +198,7 @@ export function createHttpServer({ tools, workspace, authToken = '', readToken =
         throw new Error('监听非回环地址必须配置 httpToken 或 KOOK_HTTP_TOKEN');
       }
       if (!admin && workspace && !workspace.demo) token = privateToken(workspace.dir);
-      if (reader && (reader === token || !token)) throw new Error('只读令牌与管理员令牌必须分别设置且不同');
+      if (readers.size && (readers.has('Bearer ' + token) || !token)) throw new Error('只读令牌与管理员令牌必须分别设置且不同');
       started = Date.now();
       await new Promise((resolve, reject) => {
         const onError = error => { server.off('listening', resolve); reject(error); };

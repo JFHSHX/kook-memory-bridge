@@ -1,11 +1,31 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { enrichHints, withCachedHints } from '../plugin/lib/hint-cache.js';
 import { readMemory } from '../plugin/lib/core.js';
 import { evaluateInjectionRows } from '../plugin/lib/injection-quality.js';
 import { __internals } from '../plugin/lib/index.js';
 
 // Evaluate one frozen snapshot. Do not print questions, labels or stored text.
-export async function evaluateFile(filename, dir, cfg, bank) {
-  const entries = readMemory(dir);
+const categories = ['short', 'paraphrase', 'project', 'temporal', 'negative', 'other'];
+export async function evaluateFile(filename, dir, cfg, bank, { compareLocal = false } = {}) {
+  const entries = withCachedHints(dir, readMemory(dir), bank);
+  const lines = readFileSync(filename, 'utf8').split('\n');
+  const now = Date.now();
+  const sandbox = mkdtempSync(path.join(os.tmpdir(), 'kook-eval-'));
+  try {
+    // Pass the same immutable rows and timestamp into the full search path.
+    // Both passes are isolated from the live directory and model caches.
+    const baseline = await replay(lines, sandbox, cfg, bank, entries, now);
+    if (!compareLocal) return baseline;
+    const { saved } = await enrichHints({}, sandbox, entries, { bank, local: true, apply: true, limit: 20 });
+    const enriched = await replay(lines, sandbox, cfg, bank, entries, now);
+    return { mode: 'offline', limit: 3, localHintsAdded: saved, baseline, enriched };
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+async function replay(lines, dir, cfg, bank, entries, now) {
   const known = new Set(entries.filter((r) => r.bank === bank).map((r) => String(r.id || r.msgId)));
   const rows = [];
   let runtimeQuestions = 0,
@@ -22,8 +42,7 @@ export async function evaluateFile(filename, dir, cfg, bank) {
     injectionIncludeProfile: false,
     injectionLimit: 3,
   };
-  const now = Date.now();
-  for (const [i, line] of readFileSync(filename, 'utf8').split('\n').entries()) {
+  for (const [i, line] of lines.entries()) {
     if (!line.trim()) continue;
     let item;
     try {
@@ -31,7 +50,8 @@ export async function evaluateFile(filename, dir, cfg, bank) {
     } catch {
       throw new Error(`第 ${i + 1} 行不是 JSON`);
     }
-    const { query, relevantIds, runtime } = item || {};
+    const { query, relevantIds, runtime, category = 'other' } = item || {};
+    if (!categories.includes(category)) throw new Error('第 ' + (i + 1) + ' 行 category 无效');
     if (
       typeof query !== 'string' ||
       !query.trim() ||
@@ -51,7 +71,7 @@ export async function evaluateFile(filename, dir, cfg, bank) {
       if (meta.runtime && text && !selected.length) runtimeCorrect++;
     } else {
       if (meta.runtime) unexpectedRuntime++;
-      rows.push({ relevantIds, results: selected });
+      rows.push({ relevantIds, results: selected, category, line: i + 1 });
     }
   }
   if (!rows.length && !runtimeQuestions) throw new Error('没有评测用例');
@@ -62,6 +82,26 @@ export async function evaluateFile(filename, dir, cfg, bank) {
     runtimeCorrect,
     unexpectedRuntime,
     answerable: rows.filter((r) => r.relevantIds.length).length,
+    ...metrics(rows),
+    groups: Object.fromEntries(
+      categories.flatMap((category) => {
+        const group = rows.filter((r) => r.category === category);
+        return group.length ? [[category, metrics(group)]] : [];
+      }),
+    ),
+  };
+}
+
+function metrics(rows) {
+  const answerable = rows.filter((r) => r.relevantIds.length);
+  const matched = (r, item) => r.relevantIds.includes(String(item.entry?.id ?? item.id));
+  const hits = answerable.filter((r) => r.results.some((item) => matched(r, item))).length;
+  return {
     ...evaluateInjectionRows(rows),
+    hits,
+    answerable: answerable.length,
+    falseAccepts: rows.filter((r) => !r.relevantIds.length && r.results.length).length,
+    missedLines: answerable.filter((r) => !r.results.some((item) => matched(r, item))).map((r) => r.line),
+    unexpectedLines: rows.filter((r) => r.results.some((item) => !matched(r, item))).map((r) => r.line),
   };
 }

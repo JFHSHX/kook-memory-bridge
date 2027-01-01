@@ -39,8 +39,9 @@ const stable = (value) =>
         )
       : value;
 const signature = (row) => JSON.stringify(fields.map((k) => stable(row[k])));
+export const originalRow = Symbol('originalRow');
 export function recordRevision(row) {
-  return createHash('sha256').update(signature(row)).digest('hex').slice(0, 32);
+  return createHash('sha256').update(signature(row[originalRow] || row)).digest('hex').slice(0, 32);
 }
 const id = (r) => String(r.msgId || r.id);
 const index = (rows) => new Map(rows.map((r) => [id(r), r]));

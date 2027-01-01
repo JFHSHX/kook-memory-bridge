@@ -348,5 +348,7 @@ export function sampleUnits(now = Date.now()) {
     },
     0,
   );
+  add({factType:'observation',tags:['#observation'],text:'待核实示例 · '+units[0].text,
+    entities:units[0].entities,privateTags:units[0].privateTags,documentId:'demo-notes'}, 3);
   return units.sort((a, b) => a.ts - b.ts);
 }

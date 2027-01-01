@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -56,5 +57,10 @@ export const withIndexLock = (dir, task) => withDirectoryLock(dir, 'index.lock',
 // remote write and local commit together, without blocking unrelated messages.
 export function withMessageLock(dir, msgId, task) {
   const id = createHash('sha256').update(String(msgId)).digest('hex');
-  return withDirectoryLock(dir, 'message-' + id + '.lock', task, 25000);
+  const filename = 'message-' + id + '.lock';
+  // Separate local workspaces under one user may share a channel. Keep the
+  // data-directory lock as well for clients which share a mounted workspace.
+  const shared = path.join(os.homedir(), '.cache', 'kook-memory-bridge', 'locks');
+  return withDirectoryLock(shared, filename, () => path.resolve(dir) === path.resolve(shared)
+    ? task() : withDirectoryLock(dir, filename, task, 25000), 25000);
 }

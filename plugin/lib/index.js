@@ -6,6 +6,7 @@ import {
 } from './core.js';
 import path from 'node:path';
 import { normalizeUnit } from './units.js';
+import { evidenceSchema, updateEvidence, detach } from './evidence.js';
 import { createBankTool } from './bank-tool.js';
 import { searchKookMemory, searchableEntries, warmKookMemoryVectors } from './search.js';
 import { injectionOptions, selectInjectionResults, evidenceExcerpt } from './injection-quality.js';
@@ -26,6 +27,7 @@ import { runtime, runtimeQuestion, runtimeReply, version, versionText } from './
 import { queryView, viewFields, validateState } from './fact-state.js';
 import { recordRevision } from './reconcile.js';
 import { withMessageLock } from './retain-lock.js';
+import { bridgeClient } from './bridge-client.js';
 
 export const name = 'kook-memory-bridge';
 const output = render => ({ schema: { type: 'object' }, render });
@@ -132,9 +134,15 @@ function notifyAutoConsolidation(config, count, bank) {
   catch (error) { diag(dir, 'auto_consolidation_notify_error', { message: String(error?.message || error) }); }
 }
 
-function buildTools(config = {}) {
+function buildClientTools(config = {}) {
   const dir = resolveDataDir(config);
-  const cfg = loadConfig(config, dir);
+  const wrap = bridgeClient(loadConfig(config, dir, { initialize: false }));
+  return wrap ? wrap(buildTools(config, { initialize: false })) : buildTools(config);
+}
+
+function buildTools(config = {}, options = {}) {
+  const dir = resolveDataDir(config);
+  const cfg = loadConfig(config, dir, options);
 
   async function withLiveMessage(args, operation) {
     if (!args.id && !args.msgId && !args.query) throw new Error('需要 id、msgId 或 query 之一');
@@ -166,7 +174,7 @@ function buildTools(config = {}) {
     }
     if (args.expectedRevision !== undefined && args.expectedRevision !== recordRevision({
       factType: 'world', entities: [], links: [], proofCount: 1, ...target,
-    })) throw new Error('频道中的记录已变化，请先预检并同步后重新核对');
+    })) throw Object.assign(new Error('频道中的记录已变化，请先预检并同步后重新核对'), { code: 'REVISION_CONFLICT' });
     return target;
   }
 
@@ -175,7 +183,7 @@ function buildTools(config = {}) {
     description: `查询当前进程版本 v${version} 和召回能力请用 localOnly=true（离线）。省略时还会验证机器人、发现频道。不要用历史发布记录推断当前安装版本。`,
     parameters: { type: 'object', properties: { localOnly: { type: 'boolean' } }, additionalProperties: false },
     output: output((_a, v) => text(v.ok
-      ? `${versionText}\n${v.localOnly ? '仅本地，未检查频道' : `bot=${v.bot} 频道=${v.channelId || '(未设置)'}`} 本地索引=${v.entries ?? '不可读'} 条（事实 ${v.counts.memory || 0}，观察 ${v.counts.observation || 0}） 密钥=${v.keyMode}${v.note ? `\n${v.note}` : ''}`
+      ? `${v.connection === 'writer' ? '集中服务运行 KOOK Memory Bridge v' + v.version : versionText}\n${v.localOnly ? '仅本地，未检查频道' : `bot=${v.bot} 频道=${v.channelId || '(未设置)'}`} ${v.connection==='writer'?'服务端':'本地'}索引=${v.entries ?? '不可读'} 条（事实 ${v.counts.memory || 0}，观察 ${v.counts.observation || 0}） 密钥=${v.keyMode}${v.note ? `\n${v.note}` : ''}`
       : `失败: ${v.error || ''}`)),
     timeoutMs: 30000,
     isConcurrencySafe: false,
@@ -218,7 +226,7 @@ function buildTools(config = {}) {
         entries: rows?.length ?? null, counts: { ...counts }, cachePresent: cacheExists(dir),
         retrieval: { embeddingProvider: cfg.embeddingProvider || 'none', queryPlanner: cfg.queryPlanner ?? 'auto',
           llmRerank: cfg.llmRerank === true, injectionLimit: injectionOptions(cfg).limit },
-        lastRebuildAt: state.lastRebuildAt || null, lastRebuildEntries: state.cacheCount ?? null,
+        lastRebuildAt: state.lastRebuildAt || null, lastFullRebuildAt: state.lastFullRebuildAt || null, lastRebuildEntries: state.cacheCount ?? null,
         keyMode: cfg.passphrase ? (cfg.kdfSalt ? 'passphrase+scrypt' : 'missing-salt') : (cfg.key ? 'local-key' : 'missing-key'),
         note,
       };
@@ -299,7 +307,7 @@ function buildTools(config = {}) {
     output: output((_a, v) => text(v.mode === 'runtime' ? v.answer :
       ({ current: '当前有效', history: '历史检索，包含可能已经失效的记录', asOf: '历史时点' }[v.viewStats?.view || v.diagnostics?.viewStats?.view] || '手动检索') +
       `。本次返回 ${v.count} 条，bank=${v.bank} 索引 ${v.bankEntries} 条，本地总索引 ${v.entries} 条\n` + (v.hits?.length
-      ? v.hits.map(h => `${h.id} [${h.date}] ${h.tags.join(' ')}\n${h.text}`).join('\n---\n')
+      ? v.hits.map(h => `${h.id} [${h.date}] ${h.tags.join(' ')}${h.revision ? ' revision=' + h.revision : ''}\n${h.text}`).join('\n---\n')
       : '（无命中）'))),
     timeoutMs: 120000,
     isConcurrencySafe: false,
@@ -309,7 +317,7 @@ function buildTools(config = {}) {
       if (simulate && (args.relevantOnly !== true || args.explain !== true || !args.query?.trim())) {
         throw new Error('模拟自动注入需要 query、relevantOnly=true 和 explain=true');
       }
-      if (!simulate && runtimeQuestion(args?.query, args)) return runtimeReply();
+      if (!simulate && runtimeQuestion(args?.query, args)) return runtimeReply(args.query);
       let rebuilt = false;
       if (!simulate && (args?.refresh || !cacheExists(dir))) {
         await rebuildCache(cfg, dir);
@@ -317,6 +325,8 @@ function buildTools(config = {}) {
       }
       const entries = readMemory(dir);
       const bank = args?.bank || 'default';
+      const originals = new Map(entries.filter(e => e.bank === bank && ['memory','observation'].includes(e.kind)).map(e => [String(e.id), e]));
+      const revisionOf = e => originals.has(String(e.id)) ? recordRevision(originals.get(String(e.id))) : undefined;
       const counts = { entries: entries.length, bankEntries: entries.filter(e => e.bank === bank).length };
       const tags = recallTags(args || {});
       if (args?.relevantOnly === true) {
@@ -331,7 +341,7 @@ function buildTools(config = {}) {
           injectionPreferObservations: args.preferObservations ?? cfg.injectionPreferObservations,
         }, { entries, window: args.window, timeField: args.timeField, view: args.view, asOf: args.asOf, manual: !simulate, explain });
         const hits = selected.map(({ entry: e, excerpt, injectionReason }) => ({
-          id: e.id, msgId: e.msgId, bank, kind: e.kind, factType: e.factType, date: e.date,
+          id: e.id, msgId: e.msgId, revision: revisionOf(e), bank, kind: e.kind, factType: e.factType, date: e.date,
           tags: e.tags, privateTags: e.privateTags, topics: e.retrieval?.topics, text: excerpt, reason: injectionReason,
           stateKey: e.retrieval?.stateKey, validFrom: e.retrieval?.validFrom, validUntil: e.retrieval?.validUntil,
         }));
@@ -345,7 +355,7 @@ function buildTools(config = {}) {
         window: args?.window, preferObservations: args?.preferObservations,
       });
       const hits = search.results.map(({ entry: e, finalScore, sources, tokens }) => ({
-        id: e.id, msgId: e.msgId, date: e.date, tags: e.tags,
+        id: e.id, msgId: e.msgId, revision: revisionOf(e), date: e.date, tags: e.tags,
         privateTags: e.privateTags, topics: e.retrieval?.topics,
         stateKey: e.retrieval?.stateKey, validFrom: e.retrieval?.validFrom, validUntil: e.retrieval?.validUntil,
         bank: e.bank, factType: e.factType, documentId: e.documentId,
@@ -366,6 +376,7 @@ function buildTools(config = {}) {
     name: 'kook_rebuild',
     description: '从 KOOK 频道全量翻页并解密，原子重建本地缓存。换机、缓存丢失或怀疑频道与缓存不同步时使用；KOOK 始终是唯一事实源。',
     parameters: { type: 'object', properties: {
+      incremental: { type: 'boolean', description: '仅合并近期消息，首次、索引变动或满 24 小时后自动完整对账' },
       dryRun: { type: 'boolean', description: '只扫描及校验，不替换索引' },
       expectedPreview: { type: 'string', description: '传入预检返回的 previewId，变化时中止，替换前加密备份原索引' },
       allowEmpty: { type: 'boolean', description: '确认频道为空时允许清空已有索引' },
@@ -373,11 +384,11 @@ function buildTools(config = {}) {
     output: output((_a, v) => text(v.ok
       ? [`${v.dryRun ? '仅预检，可导入' : '已从 KOOK 重建，导入'} ${v.imported} 条，扫描 ${v.scanned} 条，非记忆 ${v.non_memory} 条，失败 ${v.failed} 条`,
         v.diff && `仅云端 ${v.diff.added.count}，仅本地 ${v.diff.localOnly.count}，同 ID 更新 ${v.diff.updated.count}，未变 ${v.diff.unchanged}`,
-        v.diffError, v.previewId && 'previewId=' + v.previewId, v.backup && 'backup=' + v.backup].filter(Boolean).join('\n')
+        v.warning, v.diffError, v.previewId && 'previewId=' + v.previewId, v.backup && 'backup=' + v.backup].filter(Boolean).join('\n')
       : `失败: ${v.error || ''}`)),
     timeoutMs: 180000,
     isConcurrencySafe: false,
-    execute: async (args = {}) => rebuildCache(cfg, dir, { dryRun: args.dryRun === true, allowEmpty: args.allowEmpty === true, expectedPreview: args.expectedPreview }),
+    execute: async (args = {}) => rebuildCache(cfg, dir, { incremental: args.incremental === true, dryRun: args.dryRun === true, allowEmpty: args.allowEmpty === true, expectedPreview: args.expectedPreview }),
   };
 
   const edit = {
@@ -396,6 +407,7 @@ function buildTools(config = {}) {
         retrieval: { type: 'object', description: '可选，完整替换检索提示。{} 清空。仅改正文时自动清理旧关键词和模型主题，保留失效日期与状态。' },
         validity: { type: 'object', description: '单独替换时效字段 stateKey、validFrom、validUntil、status，不能与 retrieval 同用。' },
         reviewObservation: { type: 'boolean', description: '明确核实无来源的历史观察后设为 true。不会生成或推断来源 ID。' },
+        evidence: evidenceSchema,
         expectedRevision: { type: 'string', description: '仅在频道当前记录与所查看版本一致时修改' },
       },
       additionalProperties: false,
@@ -407,7 +419,10 @@ function buildTools(config = {}) {
     isConcurrencySafe: false,
     execute: async args => {
       const raw = String(args?.text || '').trim();
-      if (!raw && (args?.text !== undefined || (args?.tags === undefined && args?.privateTags === undefined && args?.retrieval === undefined && args?.validity === undefined && args?.reviewObservation === undefined))) {
+      if (args?.evidence !== undefined && (!args.evidence || !args.expectedRevision || !(args.id || args.msgId) ||
+          ['text','reviewObservation','tags','privateTags','retrieval','validity'].some(k => args[k] !== undefined)))
+        throw new Error('核对来源需单独提交 ID 和 expectedRevision');
+      if (!raw && (args?.text !== undefined || (args?.tags === undefined && args?.privateTags === undefined && args?.retrieval === undefined && args?.validity === undefined && args?.reviewObservation === undefined && !args?.evidence))) {
         throw new Error('kook_edit: 请提供非空正文或标签');
       }
       checkPrivateTags(args.privateTags);
@@ -425,6 +440,11 @@ function buildTools(config = {}) {
         }
         const { status, validUntil, validFrom, stateKey, ...terms } = target.retrieval || {};
         const metadata = { ...target.metadata, editedAt: Date.now() };
+        let evidence;
+        if (args.evidence) {
+          evidence = await updateEvidence(target, metadata, args.evidence, readMemory(dir),
+            (fact, expectedRevision) => readLiveMessage({bank:target.bank,expectedRevision},fact,fact.msgId));
+        } else if (changed && metadata.observationOrigin === 'linked') evidence = detach(target, metadata);
         if (changed && metadata.observationOrigin === 'reviewed') delete metadata.observationOrigin;
         if (args.reviewObservation !== undefined) {
           if (target.kind !== 'observation' || target.sourceMemoryIds?.length || typeof args.reviewObservation !== 'boolean') {
@@ -435,7 +455,7 @@ function buildTools(config = {}) {
         }
         const next = {
           ...normalizeUnit({
-            ...target, text: body, privateTags: args.privateTags ?? target.privateTags,
+            ...target, ...evidence, text: body, privateTags: args.privateTags ?? target.privateTags,
             retrieval: args.retrieval ?? { ...(changed ? {} : terms), ...(args.validity || { status, validUntil, validFrom, stateKey }) },
             ...(changed ? { entities: target.entities?.filter(e => body.includes(e.name)) } : {}),
             metadata,
@@ -719,7 +739,7 @@ async function relevantHits(entries, prompt, options = {}) {
 
 async function buildInjectionDetails(dir, prompt, cfg = {}, { entries, window, timeField, manual, explain, now, view, asOf } = {}) {
   if (cfg.autoInject !== false && runtimeQuestion(prompt, { window, view, asOf, factTypes: cfg.injectionFactTypes })) {
-    const message = `<kook_memory>\n${versionText}\n</kook_memory>`;
+    const message = `<kook_memory>\n${runtimeReply(prompt).answer}\n</kook_memory>`;
     const text = estimateTokens(message) <= injectionOptions(cfg).maxTokens ? message : '';
     return { text, selected: [],
       meta: { runtime, returned: 0, resultIds: [], reasons: [], fallback: 'runtime', cardIncluded: false, tokens: estimateTokens(text) } };
@@ -879,6 +899,6 @@ export function apply(ctx, config = {}) {
 }
 
 export const __internals = {
-  buildTools, buildInjection, buildInjectionDetails, searchInjection,
+  buildTools, buildClientTools, buildInjection, buildInjectionDetails, searchInjection,
   promptTextOf, relevantHits, parseMemoryMessage, getAutoConsolidation,
 };

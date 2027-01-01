@@ -67,7 +67,7 @@ export function createAdvancedTools(cfg, dir) {
     execute: async args => {
       if (!String(args.question || '').trim()) throw new Error('kook_reflect: question 不能为空');
       queryView(args);
-      if (runtimeQuestion(args.question, args)) return runtimeReply();
+      if (runtimeQuestion(args.question, args)) return runtimeReply(args.question);
       await ensureCache();
       const bank = args.bank || 'default';
       const client = createLLMClient(cfg);
@@ -110,7 +110,7 @@ export function createAdvancedTools(cfg, dir) {
       const active = selectView(rows.filter(e => e.bank === bank), { view: 'current' });
       const raw = active.filter(e => e.kind === 'memory');
       const rawById = new Map(raw.map(f => [idOf(f), f]));
-      const observations = active.filter(e => e.kind === 'observation' && !observationsAreStale(e, rawById));
+      const observations = active.filter(e => e.kind === 'observation' && e.metadata?.observationOrigin !== 'linked' && !observationsAreStale(e, rawById));
       const groups = new Map();
       for (const fact of raw) {
         if (wanted && !wanted.has(idOf(fact))) continue;

@@ -27,3 +27,39 @@ jobs:
         run: |
           node -e "require('node:assert/strict').equal(require('./package.json').version, require('./plugin/package.json').version)"
           npm test
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_VERSION: '1.66.1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install browser for the isolated demo
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts "playwright@$PLAYWRIGHT_VERSION"
+          npx --no-install playwright install --with-deps chromium
+      - name: Test Studio without real credentials
+        env:
+          KOOK_MEMORY_HOME: ${{ runner.temp }}/kook-browser
+        run: npm run test:studio
+      - name: Verify archive, checksum and clean install on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KOOK_MEMORY_HOME: ${{ runner.temp }}/kook-archive
+        run: |
+          python3 scripts/archive.py --output dist --tag "$GITHUB_REF_NAME" --extract .verify
+          (cd dist && sha256sum -c ./*.sha256)
+          cd .verify/kook-memory-bridge
+          npm test
+          npm run test:studio
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: verified-source
+          path: dist/*
+          if-no-files-found: error

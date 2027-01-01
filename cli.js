@@ -5,15 +5,18 @@ const path = require('path');
 const os = require('os');
 
 const USAGE = `用法:
-  node cli.js version | status [--local] | rebuild [--dry-run | --expected-preview ID] [--allow-empty]
+  node cli.js version | status [--local] | rebuild [--incremental] [--dry-run | --expected-preview ID] [--allow-empty]
+  node cli.js recovery-list | recovery-verify <编号> | recovery-restore <编号> <新目录>
+  node cli.js recovery-prune --days N [--apply]    清理到期的索引和单条备份，默认仅预览
   node cli.js recovery-export <备份编号> <新文件路径>    离线解密，绝不覆盖已有文件
   node cli.js explain "待检验的问题" [bank]    仅使用本地关键词，输出注入诊断
-  node cli.js evaluate <用例.jsonl> [bank]    离线回放标注问题，只输出汇总
+  node cli.js evaluate <用例.jsonl> [bank] [--compare-local]    离线回放标注问题，只输出汇总
   node cli.js tags [bank]                    统计本地标签，含私有标签
   node cli.js enrich [bank] [--local] [--limit 20] [--apply]  仅预览。--local 全程离线，省略时 --apply 将选定正文发送给已配置的 LLM
   node cli.js retain "内容" [公开标签1,公开标签2] [chunks|verbatim|concise|verbose|custom] [--private-tags "标签1,标签2"] [--bank NAME]
-  node cli.js recall "关键词" [bank] [--relevant-only] [--view current|history] [--as-of ISO] | forget <id> [--bank NAME]
-  node cli.js edit <id> ["新内容"] [--private-tags "标签1,标签2"] [--bank NAME]
+  node cli.js recall "关键词" [bank] [--relevant-only] [--view current|history] [--as-of ISO]
+  node cli.js forget <id> [--bank NAME] [--if-revision REV]
+  node cli.js edit <id> ["新内容"] [--private-tags "标签1,标签2"] [--bank NAME] [--if-revision REV]
   node cli.js pin|unpin <id> [--bank NAME] | peek "<完整消息或密文>"
   node cli.js bank list|get|set [bank] [JSON配置]
   node cli.js reflect "问题" [bank] | consolidate [bank]
@@ -31,14 +34,9 @@ async function main() {
   }
   const dataDir = process.env.KOOK_MEMORY_HOME || path.join(os.homedir(), '.dsh', 'kook-memory');
   const { __internals } = await import('./plugin/lib/index.js');
-  if (cmd === 'recovery-export') {
-    if (rest.length !== 2) throw new Error('请提供备份编号与新文件路径');
-    const { readRecovery, loadConfig, resolveKey } = await import('./plugin/lib/core.js');
-    const key = resolveKey(loadConfig({}, dataDir, { initialize: false }));
-    const archive = readRecovery(dataDir, key, rest[0]);
-    const body = archive.type === 'index' ? archive.data.index : JSON.stringify(archive.data) + '\n';
-    require('node:fs').writeFileSync(rest[1], body, { mode: 0o600, flag: 'wx' });
-    console.log('已离线导出明文，请妥善保管。未更改活动索引或频道。');
+  if (cmd.startsWith('recovery-')) {
+    const { manageRecovery } = await import('./standalone/recovery.mjs');
+    console.log(JSON.stringify(manageRecovery(dataDir, cmd, rest), null, 2));
     return;
   }
   if (cmd === 'tags' || cmd === 'enrich') {
@@ -69,10 +67,13 @@ async function main() {
     const { cacheExists, loadConfig } = await import('./plugin/lib/core.js');
     if (!cacheExists(dataDir)) throw new Error('没有本地索引，请先完成重建');
     const cfg = loadConfig({ dataDir }, dataDir, { initialize: false });
+    const compareLocal=cmd==='evaluate'&&rest.includes('--compare-local');
+    if(compareLocal) rest.splice(rest.indexOf('--compare-local'),1);
+    if(rest.length>2 || rest[1]?.startsWith('--')) throw new Error('参数无效');
     const bank = rest[1] || cfg.bank || 'default';
     if (cmd === 'evaluate') {
       const { evaluateFile } = await import('./standalone/evaluate.mjs');
-      console.log(JSON.stringify(await evaluateFile(rest[0], dataDir, cfg, bank), null, 2));
+      console.log(JSON.stringify(await evaluateFile(rest[0], dataDir, cfg, bank, {compareLocal}), null, 2));
       return;
     }
     const { meta } = await __internals.buildInjectionDetails(dataDir, rest[0], {
@@ -94,7 +95,13 @@ async function main() {
     const list = rest.splice(index, 2)[1];
     privateTags = list ? list.split(',') : [];
   }
-  const defs = Object.fromEntries(__internals.buildTools({ dataDir }).map(d => [d.name, d]));
+  let expectedRevision;
+  if (['edit','forget'].includes(cmd) && rest.includes('--if-revision')) {
+    const i = rest.indexOf('--if-revision');
+    if (!/^[0-9a-f]{32}$/.test(rest[i+1] || '')) throw new Error('--if-revision 需要召回结果中的 revision');
+    expectedRevision = rest.splice(i,2)[1];
+  }
+  const defs = Object.fromEntries(__internals.buildClientTools({ dataDir }).map(d => [d.name, d]));
   async function run(name, args) {
     const def = defs[name];
     const value = await def.execute(args);
@@ -106,11 +113,15 @@ async function main() {
   switch (cmd) {
     case 'status': return run('kook_status', { localOnly: rest.includes('--local') });
     case 'rebuild': {
+      const incremental = rest.includes('--incremental');
+      if (incremental) rest.splice(rest.indexOf('--incremental'), 1);
+      const allowEmpty = rest.includes('--allow-empty');
+      if (allowEmpty) rest.splice(rest.indexOf('--allow-empty'), 1);
       if (rest[0] === '--expected-preview' && rest.length === 2 && /^[a-f0-9]{64}$/.test(rest[1])) {
-        return run('kook_rebuild', { expectedPreview: rest[1] });
+        return run('kook_rebuild', { incremental, allowEmpty, expectedPreview: rest[1] });
       }
-      if (rest.some(value => !['--dry-run', '--allow-empty'].includes(value))) throw new Error('未知 rebuild 参数');
-      return run('kook_rebuild', { dryRun: rest.includes('--dry-run'), allowEmpty: rest.includes('--allow-empty') });
+      if (rest.some(value => value !== '--dry-run')) throw new Error('未知 rebuild 参数');
+      return run('kook_rebuild', { incremental, dryRun: rest.includes('--dry-run'), allowEmpty });
     }
     case 'retain': return run('kook_retain', {
       bank, privateTags,
@@ -129,8 +140,8 @@ async function main() {
       const [query = '', bank = 'default'] = rest.filter(arg => arg !== '--relevant-only');
       return run('kook_recall', { query, bank, relevantOnly, view, asOf });
     }
-    case 'edit': return run('kook_edit', { bank, id: rest[0], text: rest.length > 1 ? rest.slice(1).join(' ') : undefined, privateTags });
-    case 'forget': return run('kook_forget', { bank, id: rest[0] });
+    case 'edit': return run('kook_edit', { bank, id: rest[0], text: rest.length > 1 ? rest.slice(1).join(' ') : undefined, privateTags, expectedRevision });
+    case 'forget': return run('kook_forget', { bank, id: rest[0], expectedRevision });
     case 'pin': return run('kook_pin', { bank, id: rest[0] });
     case 'unpin': return run('kook_pin', { bank, id: rest[0], unpin: true });
     case 'bank': return run('kook_bank', { action: rest[0] || 'list', bank: rest[1], config: rest[2] ? JSON.parse(rest[2]) : undefined });

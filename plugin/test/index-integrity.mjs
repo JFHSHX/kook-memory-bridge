@@ -59,7 +59,7 @@ try {
   const preview = await rebuildCache(cfg, dir, { dryRun: true });
   assert.equal(preview.committed, false);
   assert.equal(preview.imported, 1);
-  assert.deepEqual(calls, ['main']);
+  assert.deepEqual(calls, ['main', 'main']);
   assert.equal(snapshot(), old);
   assert.equal(fs.existsSync(path.join(dir, 'state.json')), false);
   delete process.env.KOOK_CHANNEL_ID;

@@ -42,6 +42,16 @@ for (const [query, expected] of cases) {
   assert.deepEqual(await ids([...noise, ...rows], query), expected ? [expected] : [], query);
 }
 console.log('✓ 563 条高重叠词和标签干扰下，15 条结果不变');
+const attributes = [
+  row('duration','服务器缓存到期设置为三十分钟。'),
+  row('meeting','周五晚上九点举行社区摄影讲座。'),
+  row('attendees','搬家需要两个人。'),
+];
+assert.deepEqual(await ids(attributes,'服务器缓存过期时间？'),['duration']);
+assert.deepEqual(await ids(attributes,'摄影讲座时间？'),['meeting']);
+for (const q of ['几个人？','什么时候？','摄影讲座的地点？','摄影讲座的票价？','服务器缓存需要几个人？']) {
+  assert.deepEqual(await ids(attributes,q),[],q);
+}
 const travel = [
   row('rail', '高铁车票存在小禾的背包。', { retrieval: { aliases: { 高铁: ['动车'], 车票: ['票据'], 背包: ['书包'] } } }),
   row('air', '飞机票由小禾保管。'),

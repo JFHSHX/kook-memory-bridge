@@ -1,4 +1,5 @@
 import { normalizeUnit } from './units.js';
+import { recordRevision } from './reconcile.js';
 
 export function scopeVariants(tags, mode = 'combined') {
   const clean = [...new Set((tags || []).map(String).filter(Boolean))].sort();
@@ -112,6 +113,7 @@ export function observationsAreStale(observation, rawFacts) {
     const source = facts.get(String(id));
     if (!source || (source.bank || 'default') !== (observation.bank || 'default')) return true;
     const snapshot = observation.payload?.sourceFacts?.find(f => String(f.id) === String(id));
+    if (snapshot?.revision && snapshot.revision !== recordRevision(source)) return true;
     const revision = Number(source.metadata?.editedAt || 0);
     return snapshot?.editedAt !== undefined ? revision !== snapshot.editedAt : revision > consolidatedAt;
   });

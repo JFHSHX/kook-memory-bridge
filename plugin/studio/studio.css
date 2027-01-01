@@ -4,6 +4,25 @@
   font-weight: 100 900;
   font-display: swap;
 }
+.evidence-card {
+  border: 1px solid var(--edge);
+  background: var(--field);
+  padding: 14px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 10px;
+}
+.evidence-card mark {
+  background: var(--active);
+  color: var(--violet);
+}
+.memory-list > h3 {
+  padding: 16px;
+  font-size: 14px;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
 :root {
   color-scheme: dark;
   --canvas: #0b0d13;

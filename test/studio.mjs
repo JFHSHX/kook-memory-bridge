@@ -65,6 +65,17 @@ try {
   await action('unpin');
 
   await navigate('library');
+  await page.selectOption('#type', 'unverified');
+  await page.locator('#results .memory-list h3').first().waitFor();
+  await page.locator('#results .row-main').first().click();
+  await page.locator('.evidence-card [data-action="evidence"]').first().click();
+  await action('apply-evidence');
+  await page.waitForSelector('dialog', { state: 'hidden' });
+  await page.selectOption('#type', 'all');
+  await page.getByText('已关联来源', { exact: true }).first().click();
+  await page.getByRole('button', { name: '撤销来源关联' }).click();
+  await action('apply-evidence');
+  await page.waitForSelector('dialog', { state: 'hidden' });
   await action('add');
   await page.fill('#write textarea', initialText);
   await page.fill('#write [name=privateTags]', '#project/星座');
@@ -97,6 +108,11 @@ try {
   await action('apply-rebuild');
   await page.waitForSelector('dialog', { state: 'hidden' });
   await page.waitForSelector('[data-action=rebuild]:disabled');
+  await action('preview-recent');
+  await page.getByText(/近期合并/).waitFor();
+  await page.click('[data-action=rebuild]:enabled');
+  await action('apply-rebuild');
+  await page.waitForSelector('dialog', { state: 'hidden' });
   assert.equal(await total.innerText(), String(count));
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -118,7 +134,7 @@ try {
   await page.reload();
   await page.waitForSelector('#login');
   assert.deepEqual(errors, []);
-  console.log('✓ 浏览器登录、图谱、召回解释、记忆增改删、重建与手机布局');
+  console.log('✓ 浏览器登录、图谱、召回解释、来源关联与撤销、记忆增改删、全量与近期合并、手机布局');
 } finally {
   await browser?.close();
   lines.close();

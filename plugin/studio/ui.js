@@ -77,7 +77,10 @@ export const stateLabels = {
   release: '历史发布',
 };
 export function stateBadge(row) {
-  const label = stateLabels[row.state] || (row.origin === 'reviewed' && '人工核实');
+  const label =
+    stateLabels[row.state] ||
+    (row.origin === 'reviewed' && '人工核实') ||
+    (row.origin === 'linked' && '已关联来源');
   return label ? `<span class="chip state-chip">${esc(label)}</span>` : '';
 }
 export function memoryRow(row, badge = '', condensed = false) {

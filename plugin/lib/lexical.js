@@ -5,12 +5,21 @@ const vocabulary = {
   embedding: ['向量模型', '向量检索', '嵌入模型', '向量服务', '向量化'],
   nvidia: ['英伟达'], '响应慢': ['延迟高', '响应速度慢'],
   '关闭': ['关掉', '停用', '禁用', '不用', '停掉', '关了'],
-  '启用': ['打开', '开启'], '负责人': ['谁负责', '谁管'],
+  '启用': ['打开', '开启'], '负责人': ['谁负责', '谁管', '负责'],
   '回复': ['答复', '回答'], '偏好': ['喜欢', '爱用', '首选'],
+  '演练': ['演习'], '切换到': ['切到', '改用', '换用'], '批准': ['同意', '核准'],
+  '到期': ['过期'],
 };
-const filler = new Set(['我的', '我们', '自己', '曾经', '有没有', '告诉', '说过', '提到', '记录', '修改', '发生', '当初', '决定', '原因']);
+// These answer types only contribute when a different subject is supported.
+// A date or count alone is not relevance evidence.
+const answerTypes = [
+  ['时间', ['时间','什么时候','何时','周几','哪天','几点'], /(?:星期|周|礼拜)[一二三四五六日天]|(?:今天|明天|昨天|后天|今晚|明早)|\d{1,2}:\d{2}|\d{1,2}月\d{1,2}日|[一二两三四五六七八九十百千\d]+(?:点|分钟|小时|秒|天)|20\d\d-\d\d-\d\d/u],
+  ['人数', ['人数','几人','几个人','几位','几名','多少人'], /[一二两三四五六七八九十百千\d]+(?:个?人|位|名)/u],
+  ['顺序', ['顺序','先后顺序'], /先.{1,60}(?:再|随后|然后)|首先.{1,60}其次/u],
+];
+const filler = new Set(['我的', '我们', '自己', '曾经', '有没有', '告诉', '说过', '提到', '记录', '修改', '发生', '当初', '决定', '原因', '为何', '多少']);
 const actions = new Set(['关闭', '启用']);
-const weak = new Set(['服务', '模型', '语言', '回复', '负责人', '测试', '部署', '性能', '技术', '时间', '配置']);
+const weak = new Set(['服务', '模型', '语言', '回复', '负责人', '测试', '部署', '性能', '技术', '时间', '配置', '人数', '顺序']);
 const negated = (text, term) => ['没有', '不能', '不想', '不要', '没', '未', '不', '别'].some(prefix => text.includes(prefix + term));
 const projectNames = row => [...(row.tags || []), ...(row.privateTags || [])].map(canonicalTag)
   .filter(tag => tag.startsWith('project/')).map(tag => tag.split('/')[1]);
@@ -67,6 +76,12 @@ function dictionary(entries, query, configured, plan) {
   }
   synonyms(plan.aliases || {}, 'query');
   synonyms(vocabulary, 'builtin');
+  for(const [key,names,pattern] of answerTypes) {
+    for(const name of names) {
+      register(name,{key, variants:[key],pattern,origin:'attribute'});
+      if (key==='时间' && name!=='时间') register(name+'开始',{key, variants:['开始'],pattern,origin:'attribute',start:true});
+    }
+  }
   if (/回复|回答|答复|喜欢|偏好/.test(query)) register('语言', { key: '语言', variants: ['语言', '中文', '英文', '汉语'], origin: 'category' });
   synonyms(cleanAliases(configured, undefined, 128), 'configured');
   return terms;
@@ -117,7 +132,8 @@ export function lexicalSignals(entries, input, { keywordAliases, plan = {} } = {
     const hits = [];
     for (const group of groups) {
       const terms = [group.surface, ...group.variants].filter(t => t === group.surface || !group.local || group.local.has(entry));
-      const literal = terms.find(t => containsTerm(body, t));
+      if (group.start && /截止|结束|终止|到期/.test(body) && !body.includes('开始')) continue;
+      const literal = terms.find(t => containsTerm(body, t)) || group.pattern?.exec(body)?.[0];
       // 手工项目名可限定主体。只命中项目标签而正文没有佐证，仍然拒绝注入。
       const term = literal || terms.find(t => projects.includes(t));
       if (!term) continue;
@@ -139,16 +155,18 @@ export function lexicalSignals(entries, input, { keywordAliases, plan = {} } = {
     const partial = hits.filter(h => focal(h.group)).length < 2;
     if (!structured) {
       // 无提示时保留原 BM25，只拦截同名主体但缺少本库其他记录明确包含的主题。
-      if (hits.length === 1 && missing.some(g => focal(g) && frequencies.has(g))) {
+      if (missingAttribute || (hits.length === 1 && missing.some(g => focal(g) && frequencies.has(g)))) {
         signals.set(entry, { conflict: true, bonus: 0, terms: [] });
       }
       continue;
     }
-    const conflict = missingAttribute || missing.some(g => actions.has(g.key) || g.key === '偏好' || (focal(g) &&
+    const conflict = missingAttribute || groups.every(g => g.origin==='attribute') ||
+      missing.some(g => g.origin==='attribute' || actions.has(g.key) || g.key === '偏好' || (focal(g) &&
       ['alias', 'configured', 'entity', 'project'].includes(g.origin)))
       || (partial && missing.some(focal))
       || (groups.some(focal) && !hits.some(h => focal(h.group)));
     const anchored = hits.some(({ group, term }) => group.origin && (focal(group) || hits.length >= 2)
+      && (group.origin!=='attribute'||hits.some(h=>focal(h.group)))
       && !(group.origin === 'query' && term !== group.surface && hits.length < 2));
     const qualified = !conflict && anchored && hits.some(hit => hit.literal) && coverage >= 0.65
       && (hits.length >= 2 || groups.length === 1);

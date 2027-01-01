@@ -35,7 +35,7 @@ export async function runReflectAgent({
   cfg, dir, question, bank = 'default', limit = 6, maxTokens = 3000, tags = [], client,
   maxIterations = 10, decisionModel = false, view, asOf,
 }) {
-  if (runtimeQuestion(question, { tags, view, asOf })) return runtimeReply();
+  if (runtimeQuestion(question, { tags, view, asOf })) return runtimeReply(question);
   const resolved = queryView({ query: question, view, asOf, forAnswer: true });
   const limits = { forAnswer: true, view: asOf ? 'auto' : resolved, asOf, tags };
   const rows = readMemory(dir);

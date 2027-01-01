@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { originalRow } from './reconcile.js';
 import { contentHash } from './documents.js';
 import { createLLMClient } from './llm.js';
 import { detectPromptInjection, redactSecrets } from './defense.js';
@@ -20,9 +21,36 @@ function cachedHints(input, text) {
   return Object.keys(hints).length ? hints : undefined;
 }
 
+// A parenthetical must explicitly introduce the alias or contain a short
+// uppercase identifier. Never infer equivalence from proximity alone.
+function explicitAliases(body) {
+  const pairs=[];
+  const pattern=/(?:^|[\s，。；：、【「“])([\p{Script=Han}]{2,12}|[A-Za-z][A-Za-z0-9_-]{1,20})\s*[（(]\s*(?:(?:简称|又称|别称|缩写(?:为)?|也叫)\s*[：:]?\s*([\p{L}\p{N}._+-]{2,16})|([A-Z][A-Z0-9]{1,7}))\s*[）)]/gu;
+  for(const [,name,alias,identifier] of body.matchAll(pattern)) {
+    if (/使用|需要|已经|采用|我们|要求|一个|支持|通过|关于|属于|允许|禁止|将|把|的/.test(name)) continue;
+    pairs.push([name,[alias||identifier]]);
+    if(pairs.length===4) break;
+  }
+  return Object.fromEntries(pairs);
+}
+
+// Optional, local-only phrase pairs. No equivalence is inferred from a
+// shared project or a broad topic. Manual hints retain precedence.
+const technicalAliases = {
+  '服务等级协议':['服务水平协议'], '可用性':['可用率'], '单点登录':['单点登陆','统一登录'],
+  '代码审查':['代码评审','审代码'], '代码评审':['代码审查','审代码'],
+  '持续集成':['ci'], '持续交付':['continuous delivery'], '多因素认证':['多因子认证','mfa'],
+  '负载均衡':['负载平衡'], '响应时间':['响应耗时'], '每秒请求数':['rps'],
+  '数据库迁移':['迁移数据库'], '存储迁移':['迁移存储'], '数据仓库':['数仓'],
+  '回滚':['回退版本'], '灾难恢复':['灾备'], '自动备份':['自动备份数据'],
+};
 function localHints(row) {
   const text = fold(row.text);
-  const terms = (row.entities || []).map(entity => entity.name || entity);
+  const aliases=explicitAliases(row.text);
+  for(const [name,alternatives] of Object.entries(technicalAliases)) {
+    if (containsTerm(text,name)) aliases[name]=[...new Set([...(aliases[name]||[]),...alternatives])];
+  }
+  const terms = [...Object.keys(aliases),...(row.entities || []).map(entity => entity.name || entity)];
   const topics = [];
   for (const [topic, aliases] of Object.entries(TAG_QUERY_ALIASES)) {
     const word = [topic, ...aliases].find(term => containsTerm(text, term));
@@ -31,11 +59,11 @@ function localHints(row) {
       topics.push('#topic/' + topic);
     }
   }
-  // Keep identifiers grounded in the original text. Never infer dates, status or synonyms.
+  // Keep identifiers grounded in the original text. Never infer dates or status.
   for (const name of row.text.match(/[a-zA-Z][a-zA-Z0-9_.-]{2,31}/g) || []) {
     if (/[A-Z0-9_.-]/.test(name) && !/^https?$/i.test(name)) terms.push(name.replace(/[.-]+$/, ''));
   }
-  return normalizeHints({ keywords: terms, topics }, row.text);
+  return normalizeHints({ keywords: terms, topics, aliases }, row.text);
 }
 
 export function withCachedHints(dir, rows, bank, { includeLocal = true } = {}) {
@@ -47,7 +75,7 @@ export function withCachedHints(dir, rows, bank, { includeLocal = true } = {}) {
     if (row.retrieval || (row.bank || 'default') !== bank) return row;
     const id = key(row);
     const retrieval = cachedHints(entries[id], row.text) || cachedHints(local[id], row.text);
-    return retrieval ? { ...row, retrieval } : row;
+    return retrieval ? Object.defineProperty({ ...row, retrieval }, originalRow, { value: row }) : row;
   });
 }
 

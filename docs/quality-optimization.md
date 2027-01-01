@@ -1,5 +1,11 @@
 # KOOK 记忆质量优化清单
 
+## 0.7.0-dev.1
+
+已加入 `test/replay.mjs` 的 60 题分组回放，`plugin/test/evidence.mjs` 的观察来源核实，以及 `plugin/test/coordinator.mjs` 和 `plugin/test/sync.mjs` 的并发与恢复测试。用 `node cli.js evaluate 标注文件.jsonl default --compare-local` 检查指定库。评测只返回行号和统计。详细用法见[本轮交接](reliability.md)。
+
+下一步在仓库外标注真实问句，给出所有可接受的事实和观察 ID。单独统计短问、改写、同名项目、时效和无答案。检查漏召回能否补充有证据的别名。不要把候选来源自动升级为可信观察。
+
 ## 0.5.4
 
 运行版本、状态冲突、观察来源和同步对账的验收步骤见 [v0.5.4 交接](runtime-and-evidence.md)。以下版本号均为各阶段记录。

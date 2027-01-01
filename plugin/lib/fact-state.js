@@ -47,6 +47,19 @@ const start = (row) => {
   const timestamp = Date.parse(row.retrieval?.validFrom || row.occurredStart || row.mentionedAt);
   return Number.isFinite(timestamp) ? timestamp : Number(row.ts || 0);
 };
+export function nextFactBoundary(rows, now) {
+  let next = Infinity;
+  for (const row of rows) {
+    const hints = row.retrieval;
+    if (!hints) continue;
+    for (const date of [
+      hints.stateKey ? start(row) : Date.parse(hints.validFrom),
+      Date.parse(hints.validUntil),
+    ])
+      if (date > now && date < next) next = date;
+  }
+  return next;
+}
 const release = (row) =>
   /(?:发布|发行|release[sd]?|releases\/tag)/i.test(row.text) && /\bv?\d+\.\d+/.test(row.text);
 
