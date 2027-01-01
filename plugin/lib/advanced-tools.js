@@ -1,10 +1,10 @@
 import {
-  readMemory, rebuildCache, cacheExists, kook, writeMemory,
+  readMemory, rebuildCache, cacheExists,
 } from './core.js';
-import { resolveBankConfig, activeDirectives, makeDirectiveUnit } from './banks.js';
+import { resolveBankConfig, makeDirectiveUnit } from './banks.js';
 import { searchKookMemory } from './search.js';
 import {
-  createLLMClient, reflect as reflectWithLLM, completeObservationDecisions,
+  createLLMClient, completeObservationDecisions,
   buildMentalModelDeltaPrompt, buildReflectPrompt,
 } from './llm.js';
 import { reconcileObservation, scopeVariants, scopeKey, observationsAreStale } from './consolidation.js';
@@ -15,10 +15,29 @@ import {
 import { persistNewUnit, persistExistingUnit, deletePersistedUnit } from './retain.js';
 import { runReflectAgent } from './reflect-agent.js';
 import { ConsolidationRunner } from './consolidation-state.js';
+import { validateCron } from './cron.mjs';
 
 const output = render => ({ schema: { type: 'object' }, render });
 const text = value => [{ type: 'text', text: value }];
 const idOf = e => String(e.id || e.msgId);
+const scheduleFields = {
+  refresh_cron: { type: 'string' }, full_refresh_cron: { type: 'string' },
+  refresh_after_consolidation: { type: 'boolean' },
+  min_refresh_interval_seconds: { type: 'integer', minimum: 0 },
+};
+
+function validateSchedule(schedule) {
+  if (schedule === undefined) return 'manual';
+  if (!schedule || typeof schedule !== 'object' || Array.isArray(schedule)) throw new Error('schedule 必须是对象');
+  for (const [key, value] of Object.entries(schedule)) {
+    if (!Object.hasOwn(scheduleFields, key)) throw new Error('未知调度字段 ' + key);
+    if (key.endsWith('_cron')) validateCron(value);
+    else if (key === 'min_refresh_interval_seconds') {
+      if (!Number.isSafeInteger(value) || value < 0) throw new Error('刷新间隔必须为非负整数');
+    } else if (typeof value !== 'boolean') throw new Error('refresh_after_consolidation 必须为布尔值');
+  }
+  return schedule;
+}
 
 export function createAdvancedTools(cfg, dir) {
   async function ensureCache() { if (!cacheExists(dir)) await rebuildCache(cfg, dir); }
@@ -44,34 +63,14 @@ export function createAdvancedTools(cfg, dir) {
       if (!String(args.question || '').trim()) throw new Error('kook_reflect: question 不能为空');
       await ensureCache();
       const bank = args.bank || 'default';
-      const rows = readMemory(dir);
-      const limit = Math.max(1, Math.min(20, Number(args.limit) || 6));
-      const [mm, obs, raw] = await Promise.all([
-        searchKookMemory(cfg, dir, { query: args.question, bank, kinds: ['mental_model'], limit, maxTokens: 3000 }),
-        searchKookMemory(cfg, dir, { query: args.question, bank, kinds: ['observation'], limit, maxTokens: 3000 }),
-        searchKookMemory(cfg, dir, { query: args.question, bank, kinds: ['memory'], limit, maxTokens: args.maxTokens || 6000 }),
-      ]);
-      const mentalModels = mm.results.map(x => ({ ...x.entry, stale: isMentalModelStale(x.entry, rows) }));
-      const observations = obs.results.map(x => ({ ...x.entry, stale: observationsAreStale(x.entry, rows) }));
-      const memories = raw.results.map(x => x.entry);
-      const directives = activeDirectives(rows, bank, args.tags || []);
-      const bankConfig = resolveBankConfig(rows, bank);
-      const toolTrace = ['search_mental_models', 'search_observations', 'recall'];
       const client = createLLMClient(cfg);
-      if (!client.enabled) {
-        return {
-          ok: true, mode: 'evidence-only', answer: null,
-          evidence: { mentalModels, observations, memories },
-          directivesApplied: directives.map(idOf), toolTrace,
-          note: '未配置 LLM：已执行分层检索，未伪造生成式反思',
-        };
-      }
+      const limit = Math.max(1, Math.min(20, Number(args.limit) || 6));
       const result = await runReflectAgent({
         cfg, dir, question: args.question, bank, limit, maxTokens: args.maxTokens || 6000,
         tags: args.tags || [], client, maxIterations: args.maxIterations || cfg.reflectMaxIterations || 10,
         decisionModel: args.decisionModel ?? cfg.decisionModel ?? true,
       });
-      return { ok: true, mode: 'reflect', ...result, directivesApplied: directives.map(idOf) };
+      return { ok: true, ...result };
     },
   };
 
@@ -97,57 +96,81 @@ export function createAdvancedTools(cfg, dir) {
       return consolidationRunner.run(bank, async () => {
       const rows = readMemory(dir);
       const wanted = args.factIds ? new Set(args.factIds.map(String)) : null;
-      let facts = rows.filter(e => e.bank === bank && e.kind === 'memory' && (!wanted || wanted.has(idOf(e))));
-      const covered = new Set(rows.filter(e => e.bank === bank && e.kind === 'observation').flatMap(o => o.sourceMemoryIds || []));
-      if (!args.full && !wanted) facts = facts.filter(f => !covered.has(idOf(f)));
-      const observations = rows.filter(e => e.bank === bank && e.kind === 'observation');
-      if (!facts.length) return { ok: true, mode: 'noop', created: 0, updated: 0, deleted: 0, skipped: 0, note: '没有待整合的新事实' };
+      const bankConfig = resolveBankConfig(rows, bank);
+      if (!bankConfig.enableObservations) {
+        return { ok: true, mode: 'disabled', created: 0, updated: 0, deleted: 0, skipped: 0, note: '当前 bank 已关闭 observations' };
+      }
+      const raw = rows.filter(e => e.bank === bank && e.kind === 'memory');
+      const rawById = new Map(raw.map(f => [idOf(f), f]));
+      const observations = rows.filter(e => e.bank === bank && e.kind === 'observation' && !observationsAreStale(e, rawById));
+      const groups = new Map();
+      for (const fact of raw) {
+        if (wanted && !wanted.has(idOf(fact))) continue;
+        const scopes = args.scopeMode ? scopeVariants(fact.tags, args.scopeMode) : [fact.scope || fact.tags || []];
+        for (const scope of scopes) {
+          const key = scopeKey(scope);
+          if (!groups.has(key)) {
+            const existing = observations.filter(o => scopeKey(o.scope || o.tags) === key);
+            const covered = new Set(existing.flatMap(o => o.sourceMemoryIds || []));
+            groups.set(key, { scope, facts: [], existing, covered });
+          }
+          const group = groups.get(key);
+          if (args.full || wanted || !group.covered.has(idOf(fact))) group.facts.push(fact);
+        }
+      }
+      if (![...groups.values()].some(g => g.facts.length)) return { ok: true, mode: 'noop', created: 0, updated: 0, deleted: 0, skipped: 0, note: '没有待整合的新事实' };
       const client = createLLMClient(cfg);
       const counts = { created: 0, updated: 0, deleted: 0, skipped: 0 };
-      const apply = async (decision, groupFacts, existing) => {
-        const result = reconcileObservation({ observation: existing, facts: groupFacts, decision, now: Date.now() });
+      const apply = async (group, groupFacts, decision, existing) => {
+        const result = reconcileObservation({
+          observation: existing, facts: groupFacts,
+          decision: { ...decision, scope: group.scope, bank }, now: Date.now(),
+        });
         if (result.action === 'skip') { counts.skipped++; return; }
         if (result.action === 'delete') {
-          if (existing) { await deletePersistedUnit(cfg, dir, existing.msgId); counts.deleted++; }
-          return;
+          if (!existing) throw new Error('找不到当前作用域中的 observation');
+          await deletePersistedUnit(cfg, dir, existing.msgId);
+          group.existing.splice(group.existing.indexOf(existing), 1);
+          counts.deleted++;
+        } else if (existing) {
+          const saved = await persistExistingUnit(cfg, dir, existing, result.observation);
+          group.existing[group.existing.indexOf(existing)] = saved;
+          counts.updated++;
+        } else {
+          const saved = await persistNewUnit(cfg, dir, result.observation, { enrich: false });
+          group.existing.push(saved.entry);
+          counts.created++;
         }
-        if (existing) { await persistExistingUnit(cfg, dir, existing, result.observation); counts.updated++; }
-        else { await persistNewUnit(cfg, dir, result.observation, { enrich: false }); counts.created++; }
       };
 
       if (!client.enabled) {
-        for (const fact of facts) {
-          const scope = fact.scope || fact.tags || [];
-          const existing = observations.find(o => scopeKey(o.scope || o.tags) === scopeKey(scope)
-            && String(o.text).toLocaleLowerCase().replace(/\s+/g, ' ').trim() === String(fact.text).toLocaleLowerCase().replace(/\s+/g, ' ').trim());
-          if (existing?.sourceMemoryIds.includes(idOf(fact))) { counts.skipped++; continue; }
-          await apply({
-            action: existing ? 'update' : 'create', effect: existing ? 'repeats' : 'adds',
-            text: fact.text, sourceMemoryIds: [idOf(fact)], scope, bank,
-          }, facts, existing);
+        const normalize = text => String(text).toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+        for (const group of groups.values()) {
+          for (const fact of group.facts) {
+            const existing = group.existing.find(o => normalize(o.text) === normalize(fact.text));
+            if (existing?.sourceMemoryIds.includes(idOf(fact))) { counts.skipped++; continue; }
+            await apply(group, [fact], {
+              action: existing ? 'update' : 'create', effect: existing ? 'repeats' : 'adds',
+              text: fact.text, sourceMemoryIds: [idOf(fact)],
+            }, existing);
+          }
         }
-        return { ok: true, mode: 'append-only', ...counts, note: '未配置 LLM：未自动判断相似或矛盾，只新增/精确强化' };
+        return { ok: true, mode: 'append-only', ...counts, note: '未配置 LLM，仅新增及精确去重' };
       }
 
-      const groups = new Map();
-      for (const fact of facts) {
-        for (const scope of scopeVariants(fact.tags, args.scopeMode || 'combined')) {
-          const key = scopeKey(scope);
-          if (!groups.has(key)) groups.set(key, { scope, facts: [] });
-          groups.get(key).facts.push(fact);
-        }
-      }
       for (const group of groups.values()) {
-        const existing = observations.filter(o => scopeKey(o.scope || o.tags) === scopeKey(group.scope));
-        const groupFacts = group.facts.slice(-50);
-        const decisions = await completeObservationDecisions(client, {
-          observations: existing.map(o => ({ id: idOf(o), text: o.text, sourceMemoryIds: o.sourceMemoryIds, scope: o.scope })),
-          facts: groupFacts.map(f => ({ id: idOf(f), text: f.text, occurredStart: f.occurredStart, occurredEnd: f.occurredEnd, mentionedAt: f.mentionedAt })),
-          mission: resolveBankConfig(rows, bank).observationsMission,
-        }, { maxTokens: 4000 });
-        for (const decision of decisions) {
-          const target = existing.find(o => idOf(o) === String(decision.observationId || decision.id));
-          await apply({ ...decision, scope: group.scope }, groupFacts, target || null);
+        for (let offset = 0; offset < group.facts.length; offset += 50) {
+          const groupFacts = group.facts.slice(offset, offset + 50);
+          const decisions = await completeObservationDecisions(client, {
+            observations: group.existing.map(o => ({ id: idOf(o), text: o.text, sourceMemoryIds: o.sourceMemoryIds, scope: o.scope })),
+            facts: groupFacts.map(f => ({ id: idOf(f), text: f.text, occurredStart: f.occurredStart, occurredEnd: f.occurredEnd, mentionedAt: f.mentionedAt })),
+            mission: bankConfig.observationsMission,
+          }, { maxTokens: 4000 });
+          for (const decision of decisions) {
+            const target = ['new', 'create'].includes(decision.action) ? null
+              : group.existing.find(o => idOf(o) === String(decision.observationId || decision.id));
+            await apply(group, groupFacts, decision, target);
+          }
         }
       }
       return { ok: true, mode: 'llm-reconcile', ...counts, note: '' };
@@ -158,7 +181,7 @@ export function createAdvancedTools(cfg, dir) {
   async function persistChunkedMentalModel(previous, refreshed) {
     const chunks = splitMentalModelContent(refreshed.text, 400);
     const documentId = mentalModelDocumentId(previous.modelId);
-    const previousDocuments = readMemory(dir).filter(e => e.kind === 'document' && e.modelId === previous.modelId && e.documentId === documentId);
+    const previousDocuments = readMemory(dir).filter(e => e.bank === previous.bank && e.kind === 'document' && e.modelId === previous.modelId && e.documentId === documentId);
     const created = [];
     let mainUpdated = false;
     try {
@@ -199,6 +222,7 @@ export function createAdvancedTools(cfg, dir) {
         name: { type: 'string' }, sourceQuery: { type: 'string' },
         tags: { type: 'array', items: { type: 'string' } }, scope: { type: 'array', items: { type: 'string' } },
         force: { type: 'boolean' }, full: { type: 'boolean' },
+        schedule: { type: 'object', properties: scheduleFields, additionalProperties: false, description: '创建时指定，cron 使用 UTC' },
       },
       required: ['action'], additionalProperties: false,
     },
@@ -215,12 +239,15 @@ export function createAdvancedTools(cfg, dir) {
       const rows = readMemory(dir);
       const models = groupMentalModels(rows.filter(e => e.bank === bank));
       if (action === 'list') {
-        return { ok: true, action, models: models.map(m => ({ modelId: m.modelId, msgId: m.msgId, name: m.payload?.name, stale: isMentalModelStale(m, rows), lastMemorySeenAt: m.payload?.lastMemorySeenAt })) };
+        return { ok: true, action, models: models.map(m => ({
+          modelId: m.modelId, msgId: m.msgId, name: m.payload?.name, stale: isMentalModelStale(m, rows),
+          lastMemorySeenAt: m.payload?.lastMemorySeenAt, schedule: m.payload?.schedule || {},
+        })) };
       }
       if (action === 'create') {
         const modelId = args.modelId || args.name;
         if (models.some(m => m.modelId === modelId)) throw new Error(`mental model 已存在: ${modelId}`);
-        const model = createMentalModel({ bank, modelId, name: args.name, sourceQuery: args.sourceQuery, tags: args.tags || ['#mental-model'], scope: args.scope || [] });
+        const model = createMentalModel({ bank, modelId, name: args.name, sourceQuery: args.sourceQuery, tags: args.tags || ['#mental-model'], scope: args.scope || [], trigger: validateSchedule(args.schedule) });
         const entry = (await persistNewUnit(cfg, dir, model, { enrich: false })).entry;
         return { ok: true, action, modelId, msgId: entry.msgId, content: entry.text };
       }
@@ -228,7 +255,7 @@ export function createAdvancedTools(cfg, dir) {
       if (!model) throw new Error('找不到 mental model；先 list 或 create');
       if (action === 'get') return { ok: true, action, modelId: model.modelId, msgId: model.msgId, content: model.text, stale: isMentalModelStale(model, rows), model };
       if (action === 'delete') {
-        for (const target of rows.filter(e => e.modelId === model.modelId && ['mental_model', 'document'].includes(e.kind))) {
+        for (const target of rows.filter(e => e.bank === bank && e.modelId === model.modelId && (e.kind === 'mental_model' || (e.kind === 'document' && e.documentId === model.documentId)))) {
           await deletePersistedUnit(cfg, dir, target.msgId);
         }
         return { ok: true, action, modelId: model.modelId, msgId: model.msgId };
@@ -239,13 +266,23 @@ export function createAdvancedTools(cfg, dir) {
       if (!client.enabled) throw new Error('refresh 需要 LLM；list/get 可直接读取现有模型，未配置时不伪造刷新');
       const configuredTimeout = Number(cfg.mentalModelTimeoutMs);
       const mentalModelTimeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 120000;
-      const search = await searchKookMemory(cfg, dir, { query: model.payload?.sourceQuery || model.question, bank, limit: 20, maxTokens: 10000 });
+      const search = await searchKookMemory(cfg, dir, {
+        query: model.payload?.sourceQuery || model.question, bank, entries: rows, scope: model.scope,
+        limit: 20, maxTokens: 10000, preferObservations: true,
+      });
       const sourceMemories = search.results.map(x => x.entry);
+      if (!sourceMemories.length) return { ok: true, action, modelId: model.modelId, refreshed: false, note: '未命中当前范围内的证据，保留旧模型' };
       const scope = new Set(model.scope || []);
-      const latest = rows.filter(e => e.bank === bank && e.kind === 'memory' && (!scope.size || e.tags.some(t => scope.has(t)))).sort((a, b) => b.ts - a.ts)[0];
-      if (latest && !sourceMemories.some(e => e.msgId === latest.msgId)) sourceMemories.push(latest);
+      const facts = rows.filter(e => e.bank === bank && e.kind === 'memory' && (!scope.size || e.tags.some(t => scope.has(t))));
+      const seenAt = facts.reduce((max, f) => Math.max(max, f.ts || 0, f.metadata?.editedAt || 0), 0);
+      const invalidSource = model.payload?.basedOn?.some(id => {
+        const row = rows.find(e => e.bank === bank && idOf(e) === id);
+        return !row || row.metadata?.editedAt > model.payload.lastMemorySeenAt
+          || (row.kind === 'observation' && observationsAreStale(row, facts));
+      });
+      const full = args.full || invalidSource || !model.text.includes('<!-- mm:');
       let content;
-      if (args.full || !model.text.includes('<!-- mm:') || model.text === '（尚未生成）') {
+      if (full) {
         content = await client.complete(buildReflectPrompt({
           question: model.payload?.sourceQuery || model.question,
           mentalModels: [], observations: [], memories: sourceMemories,
@@ -255,9 +292,10 @@ export function createAdvancedTools(cfg, dir) {
         const raw = await client.completeJson(buildMentalModelDeltaPrompt({ model, newMemories: sourceMemories }), { maxTokens: 4000, timeoutMs: mentalModelTimeoutMs });
         content = applyMentalModelDelta(model.text, raw.operations || []);
       }
-      const refreshed = refreshMentalModel(model, { content, sourceMemories, now: Date.now(), trigger: args.full ? 'full' : 'delta' });
+      const refreshed = refreshMentalModel(model, { content, sourceMemories, now: Date.now(), trigger: full ? 'full' : 'delta' });
 
       if (!refreshed.refreshed) throw new Error('LLM 返回空内容，已保留旧模型且水位未推进');
+      refreshed.model.payload.lastMemorySeenAt = Math.max(seenAt, refreshed.model.payload.lastMemorySeenAt);
       const entry = await persistChunkedMentalModel(model, refreshed.model);
       return { ok: true, action, modelId: model.modelId, msgId: model.msgId, refreshed: true, content: refreshed.model.text, basedOn: entry.payload.basedOn };
     },

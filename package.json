@@ -7,6 +7,7 @@
   "bin": { "kook-memory": "cli.js", "kook-memory-mcp": "plugin/bin/mcp-stdio.js" },
   "scripts": {
     "test": "node test/e2e.js && node test/cli.mjs && cd plugin && npm test && cd .. && node standalone/scheduler.test.mjs && node standalone/cron.test.mjs && node standalone/scheduler-cron.test.mjs",
+    "test:relevance": "node plugin/test/injection-quality.mjs && node plugin/test/injection-search.mjs && node plugin/test/injection-context.mjs && node plugin/test/keyword-memory.mjs",
     "test:standalone": "node standalone/scheduler.test.mjs && node standalone/cron.test.mjs && node standalone/scheduler-cron.test.mjs"
   },
   "engines": { "node": ">=20" }

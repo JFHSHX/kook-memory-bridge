@@ -1,6 +1,6 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { readDerivedCache as readVectorCache, writeDerivedCache as writeVectorCache } from './derived-cache.js';
+export { readVectorCache, writeVectorCache };
 import { tokenize, cosineSimilarity as cosine } from './retrieval.js';
 import { resolveProviderKey } from './provider-credentials.js';
 
@@ -47,14 +47,16 @@ export function deserializeVector(encoded) {
   return Array.from(new Float32Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 4));
 }
 
-async function request(fetchImpl, url, { apiKey, body, timeoutMs = 30000, retries = 1 }) {
+async function request(fetchImpl, url, { apiKey, body, timeoutMs = 30000, retries = 1, signal }) {
   let lastError;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
+      signal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(timeoutMs);
       const response = await fetchImpl(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify(body), signal: signal && AbortSignal.any ? AbortSignal.any([signal, timeout]) : signal || timeout,
       });
       if (!response.ok) {
         const text = await response.text().catch(() => '');
@@ -64,6 +66,7 @@ async function request(fetchImpl, url, { apiKey, body, timeoutMs = 30000, retrie
       }
       return await response.json();
     } catch (error) {
+      signal?.throwIfAborted();
       lastError = error;
       if (attempt >= retries || error.retryable === false) break;
     }
@@ -71,7 +74,7 @@ async function request(fetchImpl, url, { apiKey, body, timeoutMs = 30000, retrie
   throw new Error(`模型服务调用失败：${lastError?.message || lastError}`);
 }
 
-export function createEmbeddingProvider(config = {}, { fetch: fetchImpl = globalThis.fetch, env = process.env } = {}) {
+export function createEmbeddingProvider(config = {}, { fetch: fetchImpl = globalThis.fetch, env = process.env, signal } = {}) {
   const provider = config.embeddingProvider || 'local';
   const dimensions = Number(config.embeddingDimensions || 256);
   if (provider === 'local' || provider === 'lexical-hash') {
@@ -91,7 +94,7 @@ export function createEmbeddingProvider(config = {}, { fetch: fetchImpl = global
   async function embed(entries, inputType) {
     const inputs = entries.map(embeddingInput);
     const json = await request(fetchImpl, `${baseURL}/embeddings`, {
-      apiKey, body: { model, input: inputs, ...(inputType ? { input_type: inputType } : {}) },
+      apiKey, signal, body: { model, input: inputs, ...(inputType ? { input_type: inputType } : {}) },
         retries: Number.isInteger(config.embeddingRetries) ? Math.max(0, Math.min(2, config.embeddingRetries)) : 1,
         timeoutMs: Number(config.embeddingTimeoutMs) || 30000,
     });
@@ -114,43 +117,6 @@ export function createEmbeddingProvider(config = {}, { fetch: fetchImpl = global
   };
 }
 
-export function readVectorCache(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { version: 1, entries: {} }; }
-}
-async function acquireVectorCacheWriteLock(file) {
-  const lock = `${file}.lock`;
-  for (let attempt = 0; attempt < 200; attempt++) {
-    try {
-      const fd = fs.openSync(lock, 'wx', 0o600);
-      fs.closeSync(fd);
-      return () => { try { fs.unlinkSync(lock); } catch { /* 锁已被 stale 清理 */ } };
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
-      try {
-        // 锁只覆盖同步的合并/原子改名；进程崩溃留下的旧锁可恢复。
-        if (Date.now() - fs.statSync(lock).mtimeMs > 10000) { fs.unlinkSync(lock); continue; }
-      } catch { /* 另一进程已释放 */ }
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-  }
-  throw new Error('向量缓存写入锁等待超时');
-}
-
-/** 网络请求可并发，最终短临界区重新读取并合并，避免不同 bank/进程互相覆盖。 */
-export async function writeVectorCache(file, cache) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const release = await acquireVectorCacheWriteLock(file);
-  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-  try {
-    const latest = readVectorCache(file);
-    const merged = { ...cache, entries: { ...(latest.entries || {}), ...(cache.entries || {}) } };
-    fs.writeFileSync(tmp, JSON.stringify(merged), { mode: 0o600 });
-    fs.renameSync(tmp, file);
-  } finally {
-    try { fs.unlinkSync(tmp); } catch { /* 已改名 */ }
-    release();
-  }
-}
 export function vectorCacheKey(provider, entry) {
   return createHash('sha256').update(`${provider.kind}:${provider.model}:${embeddingInput(entry)}`).digest('hex');
 }
@@ -191,7 +157,7 @@ export async function embedWithCache(entries, provider, file, { skipContentSafet
   return output;
 }
 
-export function createReranker(config = {}, { fetch: fetchImpl = globalThis.fetch, env = process.env } = {}) {
+export function createReranker(config = {}, { fetch: fetchImpl = globalThis.fetch, env = process.env, signal } = {}) {
   const provider = config.rerankerProvider || 'none';
   if (['none', 'off', 'local', 'rrf'].includes(provider)) return null;
   const baseURL = String(config.rerankerBaseURL || '').replace(/\/$/, '');
@@ -209,16 +175,20 @@ export function createReranker(config = {}, { fetch: fetchImpl = globalThis.fetc
         ? { query, texts: documents }
         : { model, query, documents, top_n: documents.length };
       const json = await request(fetchImpl, `${baseURL}/rerank`, {
-        apiKey, body,
+        apiKey, body, signal,
         retries: Number.isInteger(config.rerankerRetries) ? Math.max(0, Math.min(2, config.rerankerRetries)) : 1,
         timeoutMs: Number(config.rerankerTimeoutMs) || 30000,
       });
       const rows = Array.isArray(json) ? json : (json.results || json.data || []);
-      const scores = new Array(pairs.length).fill(0);
+      const scores = new Array(pairs.length).fill(null);
       for (const row of rows) {
         const index = Number(row.index);
-        if (index >= 0 && index < scores.length) scores[index] = Number(row.score ?? row.relevance_score);
+        const score = row.score ?? row.relevance_score;
+        if (!Number.isInteger(index) || index < 0 || index >= scores.length) continue;
+        if (!Number.isFinite(score) || scores[index] !== null) throw new Error('重排分数或位置无效');
+        scores[index] = score;
       }
+      if (scores.includes(null)) throw new Error('重排结果不完整');
       return scores;
     },
   };

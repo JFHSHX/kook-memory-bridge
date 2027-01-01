@@ -41,6 +41,8 @@ function installMock({ failEmbeddings = false, llmFacts = null } = {}) {
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith('/message/list')) return { ok: true, json: async () => ({ code: 0, data: { items: [] } }) };
+    if (url.pathname.endsWith('/message/update')) return { ok: true, json: async () => ({ code: 0, data: {} }) };
+    if (url.pathname.endsWith('/message/view')) return { ok: true, json: async () => ({ code: 0, data: null }) };
     if (url.pathname.endsWith('/message/create')) {
       state.created.push(JSON.parse(String(options.body)));
       seq += 1;

@@ -1,3 +1,5 @@
+import { cleanPrivateTags, normalizeHints } from './retrieval-hints.js';
+
 // Hindsight MemoryUnit 的 KOOK 可重建表示。
 // 结构化对象整体位于 kmb2 密文内；向量不写入频道，属于可重算缓存。
 export const UNIT_VERSION = 2;
@@ -94,6 +96,8 @@ export function normalizeUnit(input = {}) {
       metadata[key] = value;
     }
   }
+  const privateTags = cleanPrivateTags(input.privateTags);
+  const retrieval = normalizeHints(input.retrieval, body);
   return {
     v: UNIT_VERSION,
     kind,
@@ -108,6 +112,8 @@ export function normalizeUnit(input = {}) {
     eventDate: occurredStart || mentionedAt,
     factType,
     tags: cleanTags(input.tags),
+    ...(privateTags.length ? { privateTags } : {}),
+    ...(retrieval ? { retrieval } : {}),
     entities,
     links,
     metadata,

@@ -1,4 +1,7 @@
-export function createMcpHandler(toolDefinitions, { name = 'kook-memory-bridge', version = '0.2.0' } = {}) {
+import { createRequire } from 'node:module';
+const packageVersion = createRequire(import.meta.url)('../package.json').version;
+
+export function createMcpHandler(toolDefinitions, { name = 'kook-memory-bridge', version = packageVersion } = {}) {
   const tools = new Map(toolDefinitions.map(def => [def.name, def]));
   return async function handle(message) {
     const { id, method, params } = message || {};
@@ -32,7 +35,7 @@ export function createMcpHandler(toolDefinitions, { name = 'kook-memory-bridge',
           return response({
             content: rendered || [{ type: 'text', text: JSON.stringify(result) }],
             structuredContent: result,
-            isError: false,
+            isError: result?.ok === false,
           });
         } catch (error) {
           return response({

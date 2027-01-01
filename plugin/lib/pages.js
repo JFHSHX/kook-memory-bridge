@@ -22,7 +22,7 @@ export class KnowledgePages {
     this.lastSuccessAt = null;
   }
 
-  models(bank) { return groupMentalModels(readMemory(this.dir).filter(row => row.bank === bank && row.kind === 'mental_model')); }
+  models(bank) { return groupMentalModels(readMemory(this.dir).filter(row => row.bank === bank)); }
 
   fileFor(bank, modelId) {
     const file = path.resolve(this.root, safeId(bank), safeId(modelId) + '.md');
@@ -61,8 +61,9 @@ export class KnowledgePages {
 
   async read(bank, modelId) {
     const file = this.fileFor(bank, modelId);
-    if (!fs.existsSync(file)) await this.sync(bank);
-    if (!fs.existsSync(file)) throw new Error('页面不存在: ' + modelId);
+    const model = this.models(bank).find(m => m.modelId === modelId);
+    if (!model) throw new Error('页面不存在: ' + modelId);
+    await this.writeModel(model);
     return fs.readFileSync(file, 'utf8');
   }
 
@@ -75,7 +76,7 @@ export class KnowledgePages {
       if (this.autoRefresh) {
         for (const model of this.models(bank)) {
           if (!isMentalModelStale(model, rows)) continue;
-          await this.refreshModel({ modelId: model.modelId, full: false, force: false });
+          await this.refreshModel({ bank, modelId: model.modelId, full: false, force: false });
           refreshed++;
         }
       }

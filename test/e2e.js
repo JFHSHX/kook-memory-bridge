@@ -84,6 +84,15 @@ const store = require('../src/store');
   assert(threw2, '异口令必须解不开（GCM 拒绝）');
   results.push('✓ passphrase：scrypt 派生可复现 / 异口令拒绝');
 
+  const secret = 'sk-' + 's'.repeat(30);
+  const protectedEntry = await bridge.retain('凭据 ' + secret);
+  assert(!protectedEntry.text.includes(secret));
+  assert(!bridge.peek(mock.state.messages.get(protectedEntry.msgId).content).includes(secret));
+  await assert.rejects(bridge.retain('敏感标签测试', [secret]), /拦截/);
+  store.append({ id: 'new-format', text: '其他库内容', bank: 'other', v: 2 });
+  assert.equal(bridge.recall('其他库内容').length, 0);
+  await assert.rejects(bridge.forget('new-format'), /找不到/);
+  results.push('✓ 旧入口复用脱敏规则并隔离结构化记忆');
   await mock.close();
   console.log('\nKOOK + AES-GCM mock 全链路通过：\n' + results.map(r => '  ' + r).join('\n'));
   console.log('测试目录: ' + homeDir());

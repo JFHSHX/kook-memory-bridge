@@ -1,6 +1,7 @@
 import { normalizeUnit, LINK_TYPES } from './units.js';
 import { validateObservationDecision } from './consolidation.js';
 import { resolveProviderKey } from './provider-credentials.js';
+import { HINT_PROMPT } from './retrieval-hints.js';
 
 export function extractJson(input) {
   const source = String(input || '').replace(/```(?:json)?/gi, '').trim();
@@ -30,14 +31,15 @@ export function extractJson(input) {
   throw new Error('LLM 输出中没有可解析的 JSON 对象/数组');
 }
 
-async function chatRequest(fetchImpl, url, { apiKey, body, timeoutMs, retries = 1 }) {
+async function chatRequest(fetchImpl, url, { apiKey, body, timeoutMs, retries = 1, signal }) {
   let lastError;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
+      signal?.throwIfAborted();
       const response = await fetchImpl(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify(body), signal: signal || AbortSignal.timeout(timeoutMs),
       });
       if (!response.ok) {
         const text = await response.text().catch(() => '');
@@ -62,12 +64,12 @@ export function createLLMClient(config = {}, { fetch: fetchImpl = globalThis.fet
   const client = {
     enabled: Boolean(baseURL && model && apiKey),
     model,
-    async complete(messages, { responseFormat, temperature = 0.1, maxTokens = 3000, timeoutMs = 60000 } = {}) {
+    async complete(messages, { responseFormat, temperature = 0.1, maxTokens = 3000, timeoutMs = 60000, signal, retries = 1 } = {}) {
       if (!client.enabled) throw new Error(`LLM 未配置：需要 llmBaseURL、llmModel 与 ${apiKeyEnv}；可用 chunks/verbatim 离线模式`);
       const body = { model, messages, temperature, max_tokens: maxTokens, ...(config.llmDisableThinking ? { chat_template_kwargs: { enable_thinking: false } } : {}) };
       if (responseFormat) body.response_format = responseFormat;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const json = await chatRequest(fetchImpl, `${baseURL}/chat/completions`, { apiKey, body, timeoutMs, retries: 1 });
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        const json = await chatRequest(fetchImpl, `${baseURL}/chat/completions`, { apiKey, body, timeoutMs, retries, signal });
         const content = json.choices?.[0]?.message?.content;
         if (typeof content === 'string' && content.trim()) return content;
         if (Array.isArray(content)) {
@@ -89,6 +91,7 @@ export const DEFAULT_RETRIEVAL_TAG_ALLOWLIST = Object.freeze([
   '#topic/retrieval', '#topic/embedding', '#topic/relevance', '#topic/dedup',
   '#topic/preference', '#topic/deployment', '#topic/testing', '#topic/security',
   '#topic/frontend', '#topic/backend',
+  '#topic/decision', '#topic/performance', '#topic/cost',
 ]);
 
 function cleanRetrievalTagList(tags) {
@@ -116,10 +119,11 @@ export function buildFactExtractionPrompt({ content, mode = 'concise', mission =
       '共指消解到具体实体；相对时间转 ISO occurredStart/End；mentionedAt 由系统提供，不编造。',
       '用户/外部客观事实 factType=world，agent 的所作所为 factType=experience，观察=observation，主观信念=opinion。',
       '实体 fields: {name,type,canonical}，type 仅 PERSON/ORG/LOCATION/PRODUCT/CONCEPT/OTHER。',
-      '链接 fields: {target,type,weight}；只能引用输入给出的 msgId，新事实间可用 documentId:序号。新写因果边只用 caused_by。',
-      '每条 field: text,factType,occurredStart,occurredEnd,entities,links,tags,confidence；无日期用 null。',
+      '链接 fields: {target,type,weight}。只能引用输入给出的 msgId。同批新事实可用 documentId:序号，序号是 facts 数组下标，从 0 开始。因果边由结果指向明确的原因，用 caused_by。',
+      '每条 field: text,factType,occurredStart,occurredEnd,entities,links,tags,retrieval,confidence；无日期用 null。决策正文保留原文明确给出的原因。',
+      HINT_PROMPT,
       `每条 tags 最多 3 个，只能从此允许列表选择：${allowedRetrievalTags.join(' ') || '(已禁用，全部返回空数组)'}。不得发明标签。`,
-      'tags 位于 KOOK 明文消息头，只能是非敏感检索主题；人名、地址、组织、私密项目细节和其他实体只放加密 entities，绝不放 tags。',
+      'tags 位于 KOOK 明文消息头，只能是非敏感的 #topic 主题。项目标签放 retrieval.topics。人名、地址、组织和其他实体只放加密 entities。',
       verbose ? 'verbose：保留更多上下文、推理链和关系，但仍只输出耐用事实。' : 'concise：压缩为清晰、独立、可检索的事实。',
       `当前时间 ${now}`,
     ].join('\n') },
@@ -127,18 +131,19 @@ export function buildFactExtractionPrompt({ content, mode = 'concise', mission =
   ];
 }
 
-export function parseExtractedFacts(raw, { bank = 'default', documentId, chunkId = null, tags = ['#fact'], context = '', mentionedAt = new Date().toISOString(), metadata = {}, factType: forcedFactType = null, retrievalTagAllowlist } = {}) {
+export function parseExtractedFacts(raw, { bank = 'default', documentId, chunkId = null, tags = ['#fact'], privateTags, context = '', mentionedAt = new Date().toISOString(), metadata = {}, factType: forcedFactType = null, retrievalTagAllowlist } = {}) {
   const list = Array.isArray(raw) ? raw : raw?.facts;
   const allowedRetrievalTags = cleanRetrievalTagList(retrievalTagAllowlist ?? DEFAULT_RETRIEVAL_TAG_ALLOWLIST);
   if (!Array.isArray(list)) throw new Error('事实抽取结果缺少 facts 数组');
   if (list.length > 20) throw new Error('单次抽取事实超过 20 条，已拒绝');
-  return list.filter(fact => String(fact?.text || fact?.fact || '').trim()).map((fact, index) => {
+  return list.map((fact, index) => {
+    if (!String(fact?.text || fact?.fact || '').trim()) return null;
     const factType = forcedFactType || fact.factType || fact.fact_type || 'world';
     const autoTag = factType === 'experience' ? '#exp' : factType === 'observation' ? '#observation' : factType === 'opinion' ? '#opinion' : '#fact';
     const links = (Array.isArray(fact.links) ? fact.links : []).map(link => {
       if (!link || typeof link !== 'object') return link;
       // 模型可能把文档内事实引用误放到 type（例如 documentId:0）。
-      // 纠正为合法因果边；新事实的 msgId 在落库后解析。
+      // 纠正为合法因果边。检索只在同批事实中解析序号。
       if (/^documentId:\d+$/i.test(String(link.type || link.link_type || ''))) {
         return { ...link, type: 'caused_by' };
       }
@@ -149,12 +154,19 @@ export function parseExtractedFacts(raw, { bank = 'default', documentId, chunkId
       }
       return link;
     });
+    const inferred = normalizeRetrievalTags(fact.tags, allowedRetrievalTags);
+    const hints = fact.retrieval ?? { keywords: fact.keywords, aliases: fact.aliases };
     return normalizeUnit({
       bank, documentId, chunkId, context,
       text: fact.text || fact.fact,
+      privateTags,
+      retrieval: { ...hints, topics: [
+        ...inferred.filter(tag => tag.startsWith('#project/')),
+        ...(Array.isArray(hints.topics) ? hints.topics : []),
+      ] },
       factType,
       contentHash: metadata.contentHash || null,
-      tags: [...new Set([...tags, autoTag, ...normalizeRetrievalTags(fact.tags, allowedRetrievalTags)])],
+      tags: [...new Set([...tags, autoTag, ...inferred.filter(tag => tag.startsWith('#topic/'))])],
       occurredStart: fact.occurredStart || fact.occurred_start || null,
       occurredEnd: fact.occurredEnd || fact.occurred_end || null,
       mentionedAt,
@@ -163,7 +175,7 @@ export function parseExtractedFacts(raw, { bank = 'default', documentId, chunkId
       confidence: fact.confidence ?? (factType === 'opinion' ? 0.5 : 1),
       metadata: { ...metadata, extractionIndex: index },
     });
-  });
+  }).filter(Boolean);
 }
 
 export async function extractFacts(client, args) {

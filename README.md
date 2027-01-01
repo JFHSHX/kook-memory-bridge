@@ -2,7 +2,25 @@
 
 [English README](README.en.md) · [Hindsight 功能矩阵](docs/hindsight-feature-matrix.md) · [验证记录](docs/verification.md) · [质量优化](docs/quality-optimization.md) · [交接说明](docs/handoff.md)
 
-KOOK 加密长期记忆引擎，复刻 [vectorize-io/hindsight](https://github.com/vectorize-io/hindsight) 的核心记忆循环。**KOOK 是唯一事实源，本地索引和向量都只是可重建缓存**；日期与标签明文，正文使用 AES-256-GCM。
+KOOK 加密长期记忆引擎，参考 [Hindsight](https://github.com/hindsightai/hindsight) 的检索与证据筛选。**KOOK 保存加密记忆，本地索引和向量可以重建**。日期和公开标签以明文展示，正文、私有标签与检索提示使用 AES-256-GCM。
+
+## 关闭 embedding 后的检索
+
+新版把关键词、别名和分层主题放进已有的事实抽取请求。召回先在本地匹配。已配置 LLM 且关闭 embedding 时，默认 `queryPlanner=auto` 会在个人或历史问题证据不足时把问题和日期发给模型。将它设为 `off` 可关闭查询规划。候选片段的 LLM 重排默认关闭。
+
+详见[关键词记忆与标签升级交接](docs/keyword-memory.md)，包含私有标签、旧记忆补全预览、计费边界和合成对照测试。
+
+## 排查记忆噪声
+
+DSH 自动注入默认关闭固定画像，摘要与普通记忆接受相同的相关性检查。MCP 和 HTTP 可调用 `kook_recall` 并指定 `relevantOnly=true`。普通召回仍可核对原始记录。详见[降噪参数、验证数据与适用边界](docs/relevance.md)。
+
+```bash
+npm run test:relevance
+node cli.js explain "为什么需要切换构建工具？"
+node cli.js recall "为什么需要切换构建工具？" default --relevant-only
+```
+
+`explain` 需要已有本地索引，只输出离线检索诊断。`count` 是本次返回数，`entries` 是本地索引总行数。用 `node cli.js rebuild --dry-run` 扫描云端并验证可解密数量，保留现有索引。缺少索引时，首次写入或召回需要先从 KOOK 读取历史。
 
 ## 已实现
 
@@ -47,6 +65,8 @@ node cli.js status
   "channelId": "<文字频道 id>",
   "key": "<64 位 hex；或改用 passphrase+kdfSalt>",
   "embeddingProvider": "none",
+  "queryPlanner": "auto",
+  "llmRerank": false,
   "llmBaseURL": "https://your-openai-compatible-gateway/v1",
   "llmModel": "your-model",
   "llmApiKeyEnv": "NS_API_KEY"
@@ -86,7 +106,7 @@ dsh plugin --profile web add ~/.dsh/dsh-go/plugins/kook-memory-bridge
 
 自动注入默认最多 3 条、900 tokens、30 个候选，整体搜索预算为 `injectionTimeoutMs=3500`。它只使用已有向量缓存，缺失时在后台单飞预热；超时或 provider 故障会降级为关键词＋标签检索。语义/BM25/reranker 还须通过最终质量门槛，同源 raw fact/observation 只展示一份；证据不足允许零注入。诊断只记录 ID、数值和降级状态，不记录原始问题或正文。
 
-事实抽取可为每条记忆添加最多 3 个受控检索标签，默认只允许通用 `#topic/*`；`retrievalTagAllowlist` 可显式加入 `#project/*`。标签在 KOOK 消息头明文显示，不得写入人名、地址、组织或私密项目细节；用户显式传入的全局 tags 不被该允许列表改写。查询中的显式 `#tag` 和 `kook_recall` 的 `tag` 参数执行严格过滤，普通中文/英文标签别名只辅助排序，不能单独触发注入。
+`tags` 是明文标签。模型公开标签受 `retrievalTagAllowlist` 限制，模型项目标签放入密文。用户显式传入的 `tags` 会公开显示。私有项目请用 `privateTags`。`kook_recall` 的 `tag`、`tags` 与查询中的 `#标签` 同时生效，`/*` 选后代，`-#标签` 排除。普通主题别名只辅助排序。
 
 ## v0.4.0 第二阶段能力
 
@@ -102,6 +122,7 @@ dsh plugin --profile web add ~/.dsh/dsh-go/plugins/kook-memory-bridge
 
 ```bash
 node standalone/index.mjs --status
+node standalone/index.mjs --once dry-run
 node standalone/index.mjs --once delta
 node standalone/index.mjs --once full
 node standalone/index.mjs --daemon

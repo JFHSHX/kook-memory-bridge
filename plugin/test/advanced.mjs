@@ -25,6 +25,10 @@ globalThis.fetch = async (input, options = {}) => {
     } else if (system.includes('decision model')) {
       content = JSON.stringify({ answer_found: true, done: true, reason: '证据足够', next_query: '', include_ids: [observationId] });
     } else if (body.messages[1].content.includes('search_mental_models')) {
+      assert.match(system, /始终用中文/);
+      assert.match(system, /限定在当前证据/);
+      assert.match(system, /skepticism=5/);
+      assert.doesNotMatch(system, /仅限其他主题/);
       content = `你当前偏好 Vue [${observationId}]`;
     } else {
       content = '<!-- mm:summary -->用户当前偏好 Vue\n<!-- mm:history -->此前偏好 React\n';
@@ -96,6 +100,8 @@ assert.equal(reinforced.hits[0].proofCount, 2);
 console.log('✓ 精确重复只强化证据，proof=2');
 
 const directive = await defs.kook_directive.execute({ action: 'create', text: '始终用中文', priority: 10 });
+await defs.kook_directive.execute({ action: 'create', text: '仅限其他主题', tags: ['#other'] });
+await defs.kook_bank.execute({ action: 'set', config: { reflectMission: '限定在当前证据', disposition: { skepticism: 5 } } });
 const model = await defs.kook_mental_model.execute({ action: 'create', modelId: 'prefs', sourceQuery: '用户偏好是什么', scope: [] });
 assert.ok(model.msgId);
 fs.rmSync(path.join(dataDir, 'index.jsonl'));

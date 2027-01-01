@@ -14,8 +14,8 @@ function readAll() {
 }
 
 function append(entry) {
-  fs.mkdirSync(path.dirname(config.indexPath()), { recursive: true });
-  fs.appendFileSync(config.indexPath(), JSON.stringify(entry) + '\n');
+  fs.mkdirSync(path.dirname(config.indexPath()), { recursive: true, mode: 0o700 });
+  fs.appendFileSync(config.indexPath(), JSON.stringify(entry) + '\n', { mode: 0o600 });
 }
 
 function update(id, patch) {
@@ -42,12 +42,15 @@ function remove(id) {
   fs.writeFileSync(p, next.map(r => JSON.stringify(r)).join('\n') + (next.length ? '\n' : ''));
 }
 
-function get(id) { return readAll().find(r => r.id === id); }
+// 旧入口只操作自身可完整读写的 kmb1 条目，避免将 kmb2 元数据覆盖掉。
+const legacyEntry = r => !r.v && (!r.bank || r.bank === 'default') && (!r.kind || r.kind === 'memory');
+function get(id) { return readAll().find(r => legacyEntry(r) && r.id === id); }
 
 // 简易关键词召回：命中数优先，其次新者优先（四式召回/TEMPR 后续再借）
 function recall(kw, limit = 8) {
   const kws = String(kw).toLowerCase().split(/\s+/).filter(Boolean);
   return readAll()
+    .filter(legacyEntry)
     .map(r => {
       const hay = ((r.text || '') + ' ' + (r.tags || []).join(' ')).toLowerCase();
       return { r, hits: kws.filter(k => hay.includes(k)).length };

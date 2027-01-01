@@ -2,7 +2,9 @@
 
 [中文 README](README.md) · [Hindsight matrix](docs/hindsight-feature-matrix.md) · [Verification](docs/verification.md)
 
-An encrypted long-term memory engine on KOOK, reimplementing the core memory loop of [vectorize-io/hindsight](https://github.com/vectorize-io/hindsight). **KOOK is the single source of truth; local indexes and vectors are disposable, rebuildable caches.** Dates and tags remain readable; memory bodies use AES-256-GCM.
+An encrypted long-term memory engine on KOOK, reimplementing the core memory loop of [vectorize-io/hindsight](https://github.com/vectorize-io/hindsight). **KOOK is the single source of truth; local indexes and vectors are disposable, rebuildable caches.** Dates and public tags remain readable. AES-256-GCM protects the body, private tags and retrieval hints in KOOK.
+
+With embeddings disabled and an LLM configured, `queryPlanner=auto` can send a personal or historical query and the UTC date to the model when local evidence is insufficient. Set it to `off` to disable query planning. Optional LLM reranking is off by default. See the [Chinese upgrade and evaluation guide](docs/keyword-memory.md).
 
 ## What works
 
@@ -12,7 +14,7 @@ An encrypted long-term memory engine on KOOK, reimplementing the core memory loo
 - Strict bank isolation and KOOK-persisted bank configuration, dispositions and missions
 - All five retain modes: `concise`, `verbose`, `custom`, `verbatim`, `chunks`; explicit fallback to chunks without an LLM
 - TEMPR-style retrieval: BM25, optional embeddings, controlled tag assistance, temporal windows/buckets, semantic-seed link expansion, RRF(k=60), multiplicative boosts and token budgets
-- Cache-first automatic injection with final relevance gates, same-source evidence deduplication, zero-result abstention, a 2-second fallback budget and background vector warming
+- Cache-first automatic injection with relevance checks, source deduplication, empty results for weak matches, a 3.5-second search deadline and background vector warming
 - Deterministic lexical-hash fallback, OpenAI-compatible embeddings, TEI/OpenAI-compatible reranking with RRF fallback
 - Append-only and exact-strengthening observations offline; scoped LLM reconciliation with evidence and historical preservation
 - Reflect-agent with bounded multi-round retrieval, decision-model evaluation, real-ID validation and evidence-only fallback when no LLM is configured
@@ -84,7 +86,7 @@ Set `autoStartRuntime=true` to manage the full runtime lifecycle. `autoConsolida
 
 Automatic injection returns at most 3 items and 900 tokens from 30 candidates, with `injectionTimeoutMs=3500`. It reads existing vector caches, warms missing vectors in a single-flight background task, and falls back to keyword+tag retrieval on timeout/provider failure. Semantic, BM25 and reranker scores must pass final relevance gates; raw facts and observations from the same evidence are deduplicated, and no-answer queries may inject nothing. Diagnostics contain IDs, numeric scores and fallback states, not raw prompts or memory text.
 
-Fact extraction may add up to 3 controlled retrieval tags. The default allowlist contains generic `#topic/*` values only; add explicit `#project/*` values through `retrievalTagAllowlist` if needed. Tags are plaintext in KOOK headers and must never contain people, addresses, organizations or private project details. User-supplied global tags are not rewritten by this model-tag allowlist. Explicit `#tag` query terms and the `kook_recall` `tag` argument filter strictly; ordinary Chinese/English aliases only assist ranking and cannot trigger injection alone.
+Only allowlisted generic topics can become public tags through model extraction. Explicit user `tags` remain public. Use `privateTags` for private project names. Model-generated project labels go into the encrypted retrieval hints. `kook_recall` combines explicit tags with AND, supports `/*` for descendants and `-#tag` for exclusions. Implicit topic matches alone cannot trigger injection.
 
 ## v0.4.0 second-stage capabilities
 
@@ -112,6 +114,9 @@ Reasoning models can set `llmDisableThinking=true` to send `chat_template_kwargs
 ```bash
 node cli.js retain "User prefers Vue" fact,project chunks
 node cli.js recall "preference"
+node cli.js recall "preference" default --relevant-only
+node cli.js explain "preference"
+node cli.js rebuild --dry-run
 node cli.js reflect "What does the user prefer?"
 node cli.js consolidate
 node cli.js rebuild

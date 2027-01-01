@@ -1,5 +1,13 @@
 # 验证记录 / Verification log
 
+## 2027-01-01 关键词与标签版
+
+`npm test` 与 `npm run test:relevance` 在隔离环境中通过。详见[新旧对照和验证边界](keyword-memory.md#验证边界)。模拟了实际模型的接口，未连接真实 KOOK 和模型服务。
+
+## 2026-12-31 本地修改版
+
+见[记忆注入降噪与验证](relevance.md)。`npm test` 在隔离目录通过，新增测试直接检查最终注入文本、写入重试与重建失败保护。本轮未连接真实 KOOK 或模型服务。下文保留原有验证历史。
+
 日期：2026-11-15。基线：上游 `vectorize-io/hindsight@5318be8`。
 
 ## 自动化测试

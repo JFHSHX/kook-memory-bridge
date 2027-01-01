@@ -1,11 +1,11 @@
 import path from 'node:path';
 import {
-  requireChannel, readState, resolveKey, formatUnitMessage, kook, channelFor,
+  requireChannel, readState, resolveKey, formatUnitMessage, kook, channelFor, cacheExists, rebuildCache,
   readMemory, appendMemory, writeMemory, defenseApply, dateOf, fitOrSplitUnit, diag,
 } from './core.js';
 import { normalizeUnit } from './units.js';
 import { resolveBankConfig } from './banks.js';
-import { prepareDocument } from './documents.js';
+import { prepareDocument, chunkText, contentHash } from './documents.js';
 import { createLLMClient, extractFacts } from './llm.js';
 import { createEmbeddingProvider, embedWithCache, cosineSimilarity } from './embeddings.js';
 import { filterAutoCaptureUnits } from './capture-quality.js';
@@ -101,13 +101,15 @@ export async function deletePersistedUnit(cfg, dir, msgId) {
 export async function retainDocument(cfg, dir, args = {}) {
   // 无效 retainDedup 配置在这里 fail-fast，避免先做 LLM 抽取再报错。
   const dedup = createRetainDedupChecker(cfg, dir);
+  // 缓存丢失后先从 KOOK 重建，避免 recall 把新文件当作完整索引。
+  if (!cacheExists(dir)) await rebuildCache(cfg, dir);
   const bank = args.bank || 'default';
   const bankConfig = resolveBankConfig(readMemory(dir), bank);
   const defended = defenseApply(cfg, args.text || '');
   const requestedMode = args.mode || bankConfig.retainExtractionMode;
   const prepared = prepareDocument(defended.text, {
     documentId: args.documentId, mode: requestedMode,
-    // 中文 UTF-8 + base64 后仍需低于 KOOK 8000 字符；结构化 JSON 另留余量。
+    // 提取输入上限，chunks 写入还需按实际密文长度预检。
     chunkSize: Math.min(1200, Number(args.chunkSize || bankConfig.retainChunkSize) || 1200),
     overlap: args.overlap ?? 120,
   });
@@ -132,15 +134,40 @@ export async function retainDocument(cfg, dir, args = {}) {
     });
   };
 
+  const fitChunks = () => {
+    const key = resolveKey(cfg);
+    let chunks = prepared.chunks;
+    for (;;) {
+      const batch = chunks.map(chunk => makeUnit(chunk));
+      if (args.documentId && !autoCaptureQuality && batch.length > 1) {
+        for (const unit of batch) {
+          // 只为有明确文档 ID 的多块写入保留幂等标识，单条重复事实仍可强化证据。
+          unit.metadata.chunkRequest = contentHash(JSON.stringify({
+            ...unit, eventDate: null, mentionedAt: args.mentionedAt || null, chunkCount: batch.length,
+          }));
+        }
+      }
+      try {
+        for (const unit of batch) {
+          formatUnitMessage({ ...unit, metadata: { ...unit.metadata, linkPruned: 99 } }, key);
+        }
+        return batch;
+      } catch (error) {
+        const largest = Math.max(...chunks.map(chunk => chunk.text.length));
+        if (largest <= 200 || !/安全传输预算/.test(error.message)) throw error;
+        chunks = chunkText(defended.text.trim(), { maxChars: Math.max(200, Math.floor(largest / 2)), overlap: args.overlap ?? 120 });
+      }
+    }
+  };
   if (['chunks', 'verbatim'].includes(requestedMode)) {
-    units = prepared.chunks.map(chunk => makeUnit(chunk));
+    units = requestedMode === 'chunks' ? fitChunks() : prepared.chunks.map(chunk => makeUnit(chunk));
   } else {
     const client = createLLMClient(cfg);
     if (!client.enabled) {
       actualMode = 'chunks';
       degraded = 'llm-not-configured';
       notes.push('未配置 LLM，已明确降级为 chunks；未执行伪抽取');
-      units = prepared.chunks.map(chunk => makeUnit(chunk));
+      units = fitChunks();
     } else {
       for (const chunk of prepared.chunks) {
         let facts;
@@ -148,9 +175,9 @@ export async function retainDocument(cfg, dir, args = {}) {
           facts = await extractFacts(client, {
             content: chunk.text, mode: requestedMode,
             mission: [bankConfig.retainMission, args.customInstructions].filter(Boolean).join('\n'),
-            context: args.context || '', now: new Date(ts).toISOString(),
+            now: new Date(mentionedAt).toISOString(),
             bank, documentId: prepared.documentId, chunkId: chunk.id,
-            tags: args.tags, context: args.context || '', mentionedAt, factType: args.factType,
+            tags: args.tags, privateTags: args.privateTags, context: args.context || '', mentionedAt, factType: args.factType,
             metadata: { ...(args.metadata || {}), mode: actualMode, contentHash: prepared.contentHash },
             retrievalTagAllowlist: cfg.retrievalTagAllowlist,
           });
@@ -196,7 +223,20 @@ export async function retainDocument(cfg, dir, args = {}) {
   // 批内重复（含 LLM 一次抽出的相同事实）因此能命中真实 id。
   const duplicates = [];
   const persisted = [];
+  const reusedIds = [];
+  const previous = new Map();
+  if (args.documentId && actualMode === 'chunks' && !autoCaptureQuality && units.length > 1) {
+    for (const row of readMemory(dir)) {
+      if (row.bank === bank && row.documentId === prepared.documentId && row.contentHash === prepared.contentHash
+          && row.metadata?.chunkRequest && !row.metadata.editedAt) previous.set(row.metadata.chunkRequest, row);
+    }
+  }
   for (const unit of units) {
+    const saved = previous.get(unit.metadata.chunkRequest);
+    if (saved && saved.text === unit.text && saved.chunkId === unit.chunkId) {
+      reusedIds.push(saved.msgId);
+      continue;
+    }
     let target = unit;
     if (dedup.enabled) {
       const match = await dedup.check(unit);
@@ -240,6 +280,7 @@ export async function retainDocument(cfg, dir, args = {}) {
     autoCaptureQuality.persisted = entries.length;
     autoCaptureQuality.linkPruned = entries.reduce((sum, entry) => sum + (Number(entry.metadata?.linkPruned) || 0), 0);
   }
+  if (reusedIds.length) notes.push(`已复用 ${reusedIds.length} 个相同文档分块`);
   notes.push(...persisted.map(x => x.note).filter(Boolean));
   const embeddingFallback = [...new Set(entries.map(entry => entry.metadata?.embeddingFallback).filter(Boolean))];
   if (embeddingFallback.length) {
@@ -256,8 +297,8 @@ export async function retainDocument(cfg, dir, args = {}) {
   return {
     ok: true, bank, documentId: prepared.documentId, contentHash: prepared.contentHash,
     requestedMode, actualMode, degraded: degraded || null, embeddingFallback,
-    count: entries.length, ids: entries.map(e => e.msgId), facts: entries,
-    id: entries[0]?.id, msgId: entries[0]?.msgId, date: entries[0]?.date,
+    count: entries.length, ids: entries.map(e => e.msgId), facts: entries, reusedIds,
+    id: entries[0]?.id || reusedIds[0], msgId: entries[0]?.msgId || reusedIds[0], date: entries[0]?.date,
     tags: entries[0]?.tags || [], text: entries[0]?.text,
     quality: autoCaptureQuality,
     duplicates,
