@@ -53,7 +53,12 @@ export function runtimeQuestion(query, args = {}) {
     )
   )
     return false;
-  if (/\d+\.\d+/.test(q) && !/现在|当前|运行|安装|本地|是|吗|current|installed|running/.test(q)) return false;
+  if (
+    /\d+\.\d+/.test(q) &&
+    (/修复|修了|改了|新增|更新(?:了什么|了哪些|内容)|特性|变化|对比|差异|fixes|changes|features/.test(q) ||
+      !/现在|当前|运行|安装|本地|是|吗|current|installed|running/.test(q))
+  )
+    return false;
   const target =
     /\bkook(?:[ _-]?memory(?:[ _-]?bridge)?|\s*(?:的\s*)?(?:记忆库|记忆桥|记忆|插件|mcp))?(?![a-z])/.exec(q) ||
     /记忆库|记忆桥/.exec(q);

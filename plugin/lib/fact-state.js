@@ -1,4 +1,4 @@
-import { fold, isInactive, isoInstant, stateKey } from './retrieval-hints.js';
+import { fold, isInactive, isoInstant, stateKey, versionTokens } from './retrieval-hints.js';
 import { observationsAreStale } from './consolidation.js';
 
 export const viewFields = {
@@ -124,7 +124,11 @@ export function selectView(rows, args) {
   const current = view !== 'history';
   const at = args.asOf ? Date.parse(args.asOf) : (args.now ?? Date.now());
   const states = factStates(rows, at, { snapshot: view === 'asOf' });
-  const versionRequest = current && /版本|version/i.test(args.query || '');
+  const versionRequest =
+    current &&
+    /版本|version/i.test(args.query || '') &&
+    (!versionTokens(args.query).size ||
+      /当前|目前|现在|安装|运行中|\b(?:current|running|installed)\b/i.test(args.query));
   const stats = args.viewStats;
   if (stats) {
     stats.view = view;

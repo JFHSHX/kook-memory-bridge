@@ -29,12 +29,17 @@ const result = evaluate();
 assert.equal(result.status, 0, result.stderr);
 const summary = JSON.parse(result.stdout);
 assert.equal(summary.turnHitAt3, 1);
+assert.equal(summary.turnHitAt1, 1);
+assert.equal(summary.firstHits, 1);
 assert.equal(summary.noAnswerRejection, 1);
 assert.equal(summary.runtimeCorrect, 1);
 assert.doesNotMatch(result.stdout, /共用引擎|cli-1/);
 const compared=spawnSync(process.execPath,['cli.js','evaluate',fixture,'--compare-local'],{env,encoding:'utf8'});
 assert.equal(compared.status,0,compared.stderr);
 assert.equal(JSON.parse(compared.stdout).enriched.groups.other.hits,1);
+assert.deepEqual(JSON.parse(compared.stdout).changes, {
+  gainedLines: [], lostLines: [], newUnexpectedLines: [], resolvedUnexpectedLines: [],
+});
 assert.doesNotMatch(compared.stdout,/共用引擎|cli-1/);
 assert.equal(fs.existsSync(path.join(dir,'local-keywords.json')),false);
 fs.writeFileSync(fixture, '{"query":"敏感问题","relevantIds":["other-bank"]}');

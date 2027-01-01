@@ -1,5 +1,11 @@
 # 交接说明 / Handoff
 
+## 0.7.0-dev.2 开发分支
+
+本次只需更新代码并重启正在使用的 MCP 或 HTTP 进程。版本检查、回退、过滤原因和离线评测见[试用说明](reliability.md)。查看本地运行版本请用 `kook_status({"localOnly":true})`，仅换目录不会改变已加载的进程。既有索引和配置可沿用。
+
+优先复核跨版本问句、缺少所问属性的近似记录和口语改写。`npm run test:relevance` 包含独立合成回归。`node cli.js evaluate 标注文件.jsonl default --compare-local` 会显示首条命中和补全前后的变化。真实标注文件保存在仓库外，不能从通用合成题的收益推定某个库也适合全量补全。
+
 ## 0.7.0-dev.1 开发分支
 
 完整操作步骤见[本轮交接](reliability.md)，评测和限制见[验证记录](verification.md)。首次切换请先在演示库验证，保留原密钥和数据目录副本。多端使用时先升级写入服务，再切换 CLI、MCP 客户端。通过 `kook_status({"localOnly":true})` 区分本进程和服务器版本。不要混用旧写入端。

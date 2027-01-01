@@ -8,7 +8,7 @@ With embeddings disabled and an LLM configured, `queryPlanner=auto` can send a p
 
 ## Local studio
 
-This branch is **0.7.0-dev.1**. The [deployment and recovery guide in Chinese](docs/reliability.md) covers a shared HTTP writer, revision checks, incremental sync, bank-scoped read tokens and manual evidence review. Run `node test/replay.mjs` for a synthetic offline benchmark, or `node cli.js evaluate /path/to/questions.jsonl default --compare-local` to test local hints on a private labelled dataset without updating the active index. Existing read tokens still cover every bank unless explicitly scoped.
+This branch is **0.7.0-dev.2**. The [deployment and recovery guide in Chinese](docs/reliability.md) covers a shared HTTP writer, revision checks, incremental sync, bank-scoped read tokens and manual evidence review. Run `node test/replay.mjs` for a synthetic offline benchmark, or `node cli.js evaluate /path/to/questions.jsonl default --compare-local` to test local hints on a private labelled dataset without updating the active index. Existing read tokens still cover every bank unless explicitly scoped.
 
 Use Node.js 20 or later. Run `npm run demo` for an isolated, disposable sample or `npm start` to open an existing workspace. When no workspace is configured, the latter starts the demo. To always use a real directory, run `KOOK_MEMORY_HOME="$HOME/.dsh/kook-memory" npm start`. Open [the local dashboard](http://127.0.0.1:8787/).
 

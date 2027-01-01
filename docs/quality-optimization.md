@@ -1,5 +1,9 @@
 # KOOK 记忆质量优化清单
 
+## 0.7.0-dev.2
+
+`plugin/test/query-precision.mjs` 覆盖版本混淆、主题相同但属性缺失、数量和时长、不同来源与同源观察等情形。下一步使用使用者独立标注的自然问句，分别复核未命中和额外结果，尤其要检查只含项目名和宽泛主题的短问。训练用例与复核用例分开记录。先对比首条命中、无答案误注入和额外结果行号，再决定是否写入本地补全文件。评测字段见[无向量评测](reliability.md#无向量评测)。
+
 ## 0.7.0-dev.1
 
 已加入 `test/replay.mjs` 的 60 题分组回放，`plugin/test/evidence.mjs` 的观察来源核实，以及 `plugin/test/coordinator.mjs` 和 `plugin/test/sync.mjs` 的并发与恢复测试。用 `node cli.js evaluate 标注文件.jsonl default --compare-local` 检查指定库。评测只返回行号和统计。详细用法见[本轮交接](reliability.md)。

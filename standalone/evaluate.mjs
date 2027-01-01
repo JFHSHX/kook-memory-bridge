@@ -20,7 +20,19 @@ export async function evaluateFile(filename, dir, cfg, bank, { compareLocal = fa
     if (!compareLocal) return baseline;
     const { saved } = await enrichHints({}, sandbox, entries, { bank, local: true, apply: true, limit: 20 });
     const enriched = await replay(lines, sandbox, cfg, bank, entries, now);
-    return { mode: 'offline', limit: 3, localHintsAdded: saved, baseline, enriched };
+    return {
+      mode: 'offline',
+      limit: 3,
+      localHintsAdded: saved,
+      baseline,
+      enriched,
+      changes: {
+        gainedLines: difference(baseline.missedLines, enriched.missedLines),
+        lostLines: difference(enriched.missedLines, baseline.missedLines),
+        newUnexpectedLines: difference(enriched.unexpectedLines, baseline.unexpectedLines),
+        resolvedUnexpectedLines: difference(baseline.unexpectedLines, enriched.unexpectedLines),
+      },
+    };
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }
@@ -92,12 +104,20 @@ async function replay(lines, dir, cfg, bank, entries, now) {
   };
 }
 
+function difference(lines, excluded) {
+  const skip = new Set(excluded);
+  return lines.filter((line) => !skip.has(line));
+}
+
 function metrics(rows) {
   const answerable = rows.filter((r) => r.relevantIds.length);
   const matched = (r, item) => r.relevantIds.includes(String(item.entry?.id ?? item.id));
   const hits = answerable.filter((r) => r.results.some((item) => matched(r, item))).length;
+  const firstHits = answerable.filter((r) => r.results.length && matched(r, r.results[0])).length;
   return {
     ...evaluateInjectionRows(rows),
+    firstHits,
+    turnHitAt1: answerable.length ? firstHits / answerable.length : 0,
     hits,
     answerable: answerable.length,
     falseAccepts: rows.filter((r) => !r.relevantIds.length && r.results.length).length,

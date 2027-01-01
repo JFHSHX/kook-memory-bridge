@@ -1,6 +1,17 @@
 import { redactSecrets } from './defense.js';
 
 export const fold = value => String(value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+
+// Keep a full version together. Exclude IPv4, partial components and
+// identifiers such as "sdk1.2.3". A trailing sentence period is allowed.
+export function versionTokens(text) {
+  const result = new Set();
+  for (const m of fold(text).matchAll(/(?<![\w.])v?(\d+\.\d+\.\d+(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?(?:\+[a-z0-9-]+(?:\.[a-z0-9-]+)*)?)(?![\w+-]|\.\w)/g)) {
+    result.add(m[1]);
+  }
+  return result;
+}
+
 export const TAG_QUERY_ALIASES = Object.freeze({
   retrieval: ['检索', '召回'], embedding: ['嵌入', '向量', '向量模型', '向量化'], relevance: ['相关性', '相关度'],
   dedup: ['去重', '重复'], preference: ['偏好'], deployment: ['部署'], testing: ['测试'],

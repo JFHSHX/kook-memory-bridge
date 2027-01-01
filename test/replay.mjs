@@ -117,7 +117,16 @@ try {
       );
   }
   assert.equal(report.enriched.queries, 60);
+  assert.deepEqual(report.changes, {
+    gainedLines: [3, 15],
+    lostLines: [],
+    newUnexpectedLines: [],
+    resolvedUnexpectedLines: [],
+  });
   for (const result of [report.baseline, report.enriched]) {
+    assert.equal(result.firstHits, result.hits);
+    assert.equal(result.turnHitAt1, result.firstHits / result.answerable);
+    assert.equal(result.groups.negative.turnHitAt1, 0);
     assert.ok(result.falseAccepts <= 1);
     assert.equal(result.groups.project.hits, 10);
     assert.equal(result.groups.project.precisionAt3, 1);

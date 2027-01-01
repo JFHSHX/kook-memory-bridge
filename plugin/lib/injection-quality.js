@@ -1,6 +1,6 @@
 import { explicitTags, estimateTokens, TAG_QUERY_ALIASES, tokenize, withoutTags, subjectQuery, preferObservations } from './retrieval.js';
 import { normalizeFactText } from './capture-quality.js';
-import { genericTerms } from './retrieval-hints.js';
+import { containsTerm, genericTerms, versionTokens } from './retrieval-hints.js';
 
 export const DEFAULT_INJECTION_QUALITY = Object.freeze({
   limit: 3,
@@ -106,20 +106,28 @@ export function selectInjectionResults(results = [], options = {}) {
   const quality = { ...DEFAULT_INJECTION_QUALITY, ...options };
   const queryTags = explicitTags(options.query);
   const normalizedQuery = normalizeFactText(subjectQuery(options.query));
+  const versions = versionTokens(normalizedQuery);
+  const versionsMatch = (entry) => !versions.size || [...versionTokens(entry?.text)].some(v => versions.has(v));
+  const candidates = versions.size ? results.filter(item => versionsMatch(item.entry)) : results;
   const terms = [...new Set(tokenize(normalizedQuery))];
   const tagOnly = queryTags.length > 0 && terms.length === 0;
   // 中英混合的技术问题中，产品名或代码标识符往往决定主题。
   // 例如询问 MongoDB 缓存过期时间时，不能仅凭后六个字注入 Redis 配置。
   const names = /\p{Script=Han}/u.test(normalizedQuery)
-    ? terms.filter(t => /^[a-z][a-z0-9_.+-]{2,}$/.test(t) && !genericTerms.has(t)) : [];
-  const strongSemantic = semanticFloor(results, quality);
+    ? terms.filter(t => /^[a-z][a-z0-9_.+-]{2,}$/.test(t) && !genericTerms.has(t)
+      && !(versions.size && (versionTokens(t).size || /^(?:versions?|compare|diff)$/.test(t)))) : [];
+  const strongSemantic = semanticFloor(candidates, quality);
   const rerankerActive = Boolean(options.reranker && !['rrf', 'none', 'off'].includes(options.reranker));
-  const topKeywordScore = Math.max(0, ...results.map(item => Number(item.sources?.keyword?.score || 0)));
+  const topKeywordScore = Math.max(0, ...candidates.map(item => Number(item.sources?.keyword?.score || 0)));
   const acceptedBy = { tag: 0, reranker: 0, semantic: 0, keyword: 0, lexical: 0, cause: 0 };
   const accepted = [];
   // Opt-in manual diagnostics only. Keep rejected text out of the response and automatic injection.
   const excluded = options.explain ? new Map() : null;
-  for (const item of results) {
+  if (excluded && versions.size) {
+    const matching = new Set(candidates);
+    for (const item of results) if (!matching.has(item)) excluded.set(idOf(item), 'version');
+  }
+  for (const item of candidates) {
     const sources = item.sources || {};
     const tagScore = Number(sources.tag?.score || 0);
     const explicitTag = tagOnly && tagScore >= 1;
@@ -135,7 +143,7 @@ export function selectInjectionResults(results = [], options = {}) {
     }
     if (names.length && !(lexical?.qualified && lexical.coverage === 1)) {
       const entities = new Set((item.entry.entities || []).flatMap(e => tokenize(e.name || e)));
-      if (!names.some(name => tokens.has(name) || entities.has(name))) {
+      if (!names.some(name => tokens.has(name) || entities.has(name) || containsTerm(body, name))) {
         excluded?.set(idOf(item), 'name');
         continue;
       }
@@ -194,24 +202,38 @@ export function selectInjectionResults(results = [], options = {}) {
   // A long, verbatim lookup has stronger evidence than an overlapping keyword.
   // Preserve other independently supported answers and the direct-cause path below.
   const phrase = normalizeFactText(withoutTags(options.query));
-  const exact = phrase.length >= 16 && !rerankerActive && inBudget.some(item => normalizedText(item).includes(phrase));
-  const fitting = exact ? inBudget.filter(item => item.injectionReason === 'semantic'
+  const verbatim = phrase.length >= 16 || (phrase.length >= 10 && terms.filter(t => !genericTerms.has(t)).length >= 4);
+  const exact = verbatim && !rerankerActive && inBudget.some(item => normalizedText(item).includes(phrase));
+  const phrases = exact ? inBudget.filter(item => item.injectionReason === 'semantic'
     || normalizedText(item).includes(phrase)) : inBudget;
+  // If two keyword hits cover the same subject and only one also covers
+  // the requested detail, keep the more specific evidence. Incomparable
+  // matches and independent semantic evidence remain eligible.
+  const mask = item => item.sources?.keyword?.lexical?.conceptMask || 0;
+  const fitting = rerankerActive || tagOnly || versions.size > 1 ? phrases : phrases.filter(item => {
+    const bits = mask(item);
+    if (!bits || item.injectionReason === 'semantic') return true;
+    return !phrases.some(other => mask(other) !== bits && (mask(other) & bits) === bits &&
+      !(quality.preferObservations && item.entry.kind === 'observation' && item.entry.sourceMemoryIds?.includes(idOf(other))));
+  });
   const preferred = quality.preferObservations ? preferObservations(fitting, quality.limit) : fitting;
   const deduped = dedupeEvidenceResults(preferred);
   const packed = [];
   if (excluded) {
     for (const item of accepted) {
       if (!inBudget.includes(item)) excluded.set(idOf(item), 'budget');
-      else if (!fitting.includes(item)) excluded.set(idOf(item), 'partial');
+      else if (!phrases.includes(item)) excluded.set(idOf(item), 'partial');
+      else if (!fitting.includes(item)) excluded.set(idOf(item), 'less-specific');
       else if (!deduped.results.includes(item)) excluded.set(idOf(item), 'duplicate');
       else excluded.set(idOf(item), 'limit');
     }
   }
   let remaining = quality.maxTokens;
+  let overBudget = accepted.length - inBudget.length;
   for (const item of deduped.results) {
     const tokens = estimateTokens(item.excerpt);
     if (tokens > remaining) {
+      overBudget++;
       excluded?.set(idOf(item), 'budget');
       continue;
     }
@@ -223,7 +245,7 @@ export function selectInjectionResults(results = [], options = {}) {
   if (!rerankerActive && options.causes?.size && packed.length < quality.limit) {
     for (const seed of packed) {
       const cause = options.causes.get(idOf(seed));
-      if (!cause || !seed.sources?.keyword) continue;
+      if (!cause || !seed.sources?.keyword || !versionsMatch(cause.entry)) continue;
       const excerpt = evidenceExcerpt(cause.entry.text, options.query);
       const tokens = estimateTokens(excerpt);
       if (tokens > remaining || dedupeEvidenceResults([...packed, cause]).duplicates) continue;
@@ -241,7 +263,9 @@ export function selectInjectionResults(results = [], options = {}) {
       relevant: accepted.length,
       rejected: results.length - accepted.length,
       duplicates: fitting.length - deduped.results.length,
-      overBudget: accepted.length - fitting.length,
+      partial: inBudget.length - phrases.length,
+      lessSpecific: phrases.length - fitting.length,
+      overBudget,
       semanticFloor: strongSemantic,
       returned: packed.length,
       acceptedBy,

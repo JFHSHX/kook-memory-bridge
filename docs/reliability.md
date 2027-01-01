@@ -1,6 +1,8 @@
-# 0.7.0-dev.1 交接与试用
+# 0.7.0-dev.2 交接与试用
 
 本开发构建基于 `v0.5.4` 的 `555df15`。把集中写入、同步保护、离线评测、观察核实和控制台优化放在同一分支，便于整体验证。未创建中间版本的发布标签。
+
+从 `0.7.0-dev.1` 升级可直接沿用原配置、密钥和索引。`dev.2` 主要改动是自动注入、`relevantOnly` 筛选和离线评测。升级不要求重建频道、回填关键词或开启向量。需要回退时恢复旧代码并重启对应客户端进程。
 
 ## 先验证运行版本
 
@@ -101,6 +103,15 @@ MCP 可一次提交 1–4 个不同的原始事实。发起前先查看观察和
 
 ## 无向量评测
 
+### 哪些匹配会被过滤
+
+- 明确询问三段版本号时，正文必须含匹配版本。允许省略前缀 `v`，区分 `2.1.0`、`2.1.00`、`2.1.0-rc.1` 和 `2.1.0+blue`。对比多个版本时，单条证据可以只覆盖其中一个。该规则不验证发布状态，也不能保证每个版本都有答案。
+- 问电池品牌时，只有门锁或电池主题的记录可能被拒绝。数量问题优先检查数字和名词是否相邻。时长问题检查单位或有效期描述。这些是词法线索，仍可能漏掉间接说法。
+- 对通过阈值和单条预算的候选，若一条关键词结果匹配的线索完全包含另一条的线索，并且还有额外匹配，优先保留更具体的记录。并列线索、独立语义结果、只查标签、跨版本对比、外部重排与同源观察有单独处理。
+- 使用 `kook_recall` 的 `relevantOnly: true` 和 `explain: true` 复核。`version` 表示版本不匹配，`less-specific` 表示被更具体的证据覆盖，`partial` 表示已有完整原句。后两项与 `budget` 分开计数。查看未经过注入筛选的历史候选可显式设 `view: "history"`、`relevantOnly: false`。
+
+### 如何读回放结果
+
 `node test/replay.mjs` 在临时目录创建 60 道合成题。真实问句请脱敏并保存在仓库外，每行一个 JSON 对象。把示例 ID 换成本库所有可接受的事实或观察 ID。无答案使用空数组。可选的 `category` 取 `short`、`paraphrase`、`project`、`temporal`、`negative` 或 `other`。
 
 ```jsonl
@@ -114,7 +125,18 @@ node cli.js evaluate /path/to/questions.jsonl default --compare-local
 node cli.js enrich default --local --limit 20
 ```
 
-`--compare-local` 固定索引、已有提示、时间和上限 3，关闭向量、画像、远程规划与重排。在临时目录为最多 20 条缺提示的原始事实试算离线关键词和别名，退出时清理。只输出汇总和用例行号，`missedLines` 表示未命中，`unexpectedLines` 表示含未标注结果，两者可能重叠。`precisionAt3` 按所有实际返回的条目计算。第二条命令只预览。经人工确认后，给第二条命令加 `--apply` 才会更新本机 `local-keywords.json`。去掉 `--local` 同时使用 `--apply` 需要外部模型服务和凭据，会向该服务发送选中正文。
+`--compare-local` 固定索引、已有提示、时间和上限 3，关闭向量、画像、远程规划与重排。在临时目录为最多 20 条缺提示的原始事实试算离线关键词和别名，退出时清理。只输出汇总和用例行号。`baseline` 和 `enriched` 都运行当前代码，分别代表补全前、补全后。比较不同代码版本需对同一份快照分别执行命令。
+
+| 字段 | 读法 |
+| --- | --- |
+| `firstHits`、`turnHitAt1` | 有答案的题中，第一条就命中的题数和比例 |
+| `hits`、`turnHitAt3` | 有答案的题中，返回的前三条里有任一标注结果的题数和比例 |
+| `precisionAt3` | 返回的已标注条目总数除以实际返回条目总数 |
+| `missedLines`、`unexpectedLines` | 漏答或含未标注结果的行号。一题可能同时出现于两列 |
+| `changes.gainedLines`、`changes.lostLines` | 补全后从未命中变成命中，或从命中变成未命中的行号 |
+| `changes.newUnexpectedLines`、`changes.resolvedUnexpectedLines` | 补全后开始出现或不再出现未标注结果的行号。两次都含未标注结果时，需要另外比较内容 |
+
+先检查丢失命中和新增未标注结果的题，确认标签是否完整。第二条命令只预览。给第二条命令加 `--apply` 才会更新本机 `local-keywords.json`。去掉 `--local` 同时使用 `--apply` 需要外部模型服务和凭据，会向该服务发送选中正文。
 
 日常无向量配置可设 `embeddingProvider: "none"`、`injectionLimit: 3`。如果还要关闭远程查询规划和重排，同时设 `queryPlanner: "off"`、`llmRerank: false`、`rerankerProvider: "none"`。其他明确调用模型的操作仍按配置工作。
 
@@ -128,7 +150,7 @@ npm install --no-save --package-lock=false --ignore-scripts playwright@1.66.1
 npx --no-install playwright install chromium
 npm run test:studio
 npm run bench:studio -- --browser --rounds 30
-python3 scripts/archive.py --output dist --extract .verify --tag v0.7.0-dev.1
+python3 scripts/archive.py --output dist --extract .verify --tag v0.7.0-dev.2
 (cd dist && sha256sum -c *.sha256)
 (cd .verify/kook-memory-bridge && npm test && npm run test:studio)
 ```

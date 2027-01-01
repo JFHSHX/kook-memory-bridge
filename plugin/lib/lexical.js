@@ -1,7 +1,11 @@
-import { canonicalTag, cleanAliases, cleanTerm, containsTerm, fold, genericTerms } from './retrieval-hints.js';
+import { canonicalTag, cleanAliases, cleanTerm, containsTerm, fold, genericTerms, versionTokens } from './retrieval-hints.js';
 
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 const vocabulary = {
+  '缓存': ['cache'], '审核失败': ['审核未通过', '未通过审核', '没通过审核', '审核不通过', '审核被拒'],
+  '抽取': ['提取'], '切分': ['拆分', '拆开', '拆成', '分割'],
+  '调整到': ['调整至', '调到', '调至', '改至'], '单条': ['一条'],
+  '超限': ['超过上限', '超出上限', '超过字数上限', '超出字数限制', '超过长度限制'],
   embedding: ['向量模型', '向量检索', '嵌入模型', '向量服务', '向量化'],
   nvidia: ['英伟达'], '响应慢': ['延迟高', '响应速度慢'],
   '关闭': ['关掉', '停用', '禁用', '不用', '停掉', '关了'],
@@ -17,15 +21,31 @@ const answerTypes = [
   ['人数', ['人数','几人','几个人','几位','几名','多少人'], /[一二两三四五六七八九十百千\d]+(?:个?人|位|名)/u],
   ['顺序', ['顺序','先后顺序'], /先.{1,60}(?:再|随后|然后)|首先.{1,60}其次/u],
 ];
-const filler = new Set(['我的', '我们', '自己', '曾经', '有没有', '告诉', '说过', '提到', '记录', '修改', '发生', '当初', '决定', '原因', '为何', '多少']);
+const filler = new Set(['我的', '我们', '自己', '曾经', '有没有', '告诉', '说过', '提到', '记录', '修改', '发生', '当初', '决定', '原因', '为何', '多少', '情况']);
 const actions = new Set(['关闭', '启用']);
-const weak = new Set(['服务', '模型', '语言', '回复', '负责人', '测试', '部署', '性能', '技术', '时间', '配置', '人数', '顺序']);
+const weak = new Set(['服务', '模型', '语言', '回复', '负责人', '测试', '部署', '性能', '技术', '时间', '配置', '人数', '顺序', '工具', '单条', '时长', '数量']);
 const negated = (text, term) => ['没有', '不能', '不想', '不要', '没', '未', '不', '别'].some(prefix => text.includes(prefix + term));
 const projectNames = row => [...(row.tags || []), ...(row.privateTags || [])].map(canonicalTag)
   .filter(tag => tag.startsWith('project/')).map(tag => tag.split('/')[1]);
 
+// Match a count next to its noun. A timestamp or a release number elsewhere
+// in the same record does not answer a request for a quantity.
+function countSignal(entries, query) {
+  const match = query.match(/([\p{Script=Han}]{2,10}?)(?:有|的)?(数量|多少[个件条项份种])(?:有|为|是)?(?:多少|几个)?(?:呢|吗)?[?？。]?$/u);
+  const phrase = match?.[1].split('的').at(-1);
+  if (!phrase || phrase.length < 2) return;
+  const n = '(?:[一二两三四五六七八九十百千]+|(?<![.0-9])\\d+(?![.0-9]))';
+  // The captured noun only contains Han characters. Prefer the longest
+  // attested suffix, e.g. 北极星探头数量 → 北极星有十二个探头.
+  for (let len = Math.min(6, phrase.length); len >= 2; len--) {
+    const noun = phrase.slice(-len);
+    const pattern = new RegExp(`(?:${n}\\s*[个件条项名份种]?\\s*${noun}|${noun}\\s*(?:数量|共计|合计|共有|共|有|为|是|:){1,3}\\s*${n}(?!\\s*[年月日]))`, 'u');
+    if (len === 2 || entries.some(row => pattern.test(fold(row.text)))) return { noun, pattern, surface: match[2] };
+  }
+}
+
 // 仅查看本次允许检索的事实。单条别名只对该条有效；跨文档复用要求同义关系唯一且有两份独立支持。
-function dictionary(entries, query, configured, plan) {
+function dictionary(entries, query, configured, plan, versions) {
   const terms = new Map();
   const learned = new Map();
   function register(key, group) {
@@ -76,6 +96,19 @@ function dictionary(entries, query, configured, plan) {
   }
   synonyms(plan.aliases || {}, 'query');
   synonyms(vocabulary, 'builtin');
+  if (containsTerm(query, 'kook')) register('记忆桥', { key: '记忆桥', variants: ['记忆桥', 'memory-bridge'], origin: 'builtin' });
+  const count = countSignal(entries, query);
+  if (count) {
+    if (!terms.has(count.noun)) register(count.noun, { key: count.noun, variants: [count.noun] });
+    register(count.surface, { key: '数量', variants: [], pattern: count.pattern, origin: 'attribute', requireValue: true });
+  }
+  // Only require a duration for a direct request. A question about a
+  // retry policy may have a useful non-numeric answer such as backoff.
+  const duration = query.match(/(多久|多长时间|多少天|多少小时)(?:呢|吗)?[?？。]?$/u)?.[1];
+  if (duration) {
+    const pattern = /(?<![\d.])(?!(?:19|20)\d\d\s*年)(?:[一二两三四五六七八九十百千\d]+|半)\s*(?:个?小时|分钟|毫秒|秒|天|周|个月|年)|永久|长期有效/u;
+    register(duration, { key: '时长', variants: [], pattern, origin: 'attribute', requireValue: true });
+  }
   for(const [key,names,pattern] of answerTypes) {
     for(const name of names) {
       register(name,{key, variants:[key],pattern,origin:'attribute'});
@@ -84,6 +117,11 @@ function dictionary(entries, query, configured, plan) {
   }
   if (/回复|回答|答复|喜欢|偏好/.test(query)) register('语言', { key: '语言', variants: ['语言', '中文', '英文', '汉语'], origin: 'category' });
   synonyms(cleanAliases(configured, undefined, 128), 'configured');
+  // A comparison can be answered by separate records, one per version.
+  if (versions.size) {
+    const variants = [...versions].flatMap(version => [version, 'v' + version]);
+    for (const name of variants) register(name, { key: variants[0], variants, origin: 'version' });
+  }
   return terms;
 }
 
@@ -104,7 +142,7 @@ function concepts(query, dictionary) {
     }
   };
   for (const { segment, isWordLike } of segmenter.segment(rest)) {
-    if (isWordLike && /^[\p{Script=Han}]$/u.test(segment) && !'的了呢是我谁有用在做把你哪和跟为去过要吗与该'.includes(segment)) {
+    if (isWordLike && /^[\p{Script=Han}]$/u.test(segment) && !'的了呢是我谁有用在做把你哪和跟为去过要吗与该能再'.includes(segment)) {
       singles += segment;
       continue;
     }
@@ -118,12 +156,23 @@ function concepts(query, dictionary) {
 }
 
 export function lexicalSignals(entries, input, { keywordAliases, plan = {} } = {}) {
-  const query = fold(input).slice(0, 1024);
+  let query = fold(input).slice(0, 1024)
+    .replace(/(?:时会|后会|时|后)?(?:怎么|如何|怎样)(?:处理|解决|应对|处置|操作)(?:呢)?[?？]?$/u, '');
+  const versions = versionTokens(query);
+  if (versions.size) query = query.replace(/发布(?:的)?主题(?=[是吗?？]|$)/u, '发布')
+    .replace(/版本(?:号)?|有哪些变化|有什么变化|(?<![\w.-])versions?\b/gu, ' ');
+  if (versions.size > 1) query = query.replace(/对比|比较|差异|区别|不同|变化|(?<![\w.-])(?:compare|vs|diff)\b/gu, ' ');
   if (!entries.length || !query) return new Map();
-  const groups = concepts(query, dictionary(entries, query, keywordAliases, plan));
+  const groups = concepts(query, dictionary(entries, query, keywordAliases, plan, versions));
   const structured = groups.some(g => g.origin);
   if (!structured && groups.length < 2) return new Map();
   const signals = new Map();
+  // A question asking for a particular property cannot be answered by the
+  // subject alone, even if it happens to have a high BM25 score.
+  const requested = query.replace(/[?？。!！]+$/u, '')
+    .replace(/(?:是|要|有|为)?(?:多少(?:钱|年|天|人)?|多久|多长|几天|几年|在哪里|哪里|在哪|是什么|是谁|怎么算|吗|呢)$/u, '');
+  const property = requested.match(/的(?:历史|当前|原先|过去|最近|以前|当时|之前)?([\p{Script=Han}]{2,6})$/u)?.[1];
+  const asksProperty = query.includes('的') || /多少|多久|多长|几天|几年|哪里|是谁|在哪/.test(query);
   const frequencies = new Map();
   const records = entries.map(entry => {
     const body = fold(entry.text);
@@ -133,9 +182,11 @@ export function lexicalSignals(entries, input, { keywordAliases, plan = {} } = {
     for (const group of groups) {
       const terms = [group.surface, ...group.variants].filter(t => t === group.surface || !group.local || group.local.has(entry));
       if (group.start && /截止|结束|终止|到期/.test(body) && !body.includes('开始')) continue;
-      const literal = terms.find(t => containsTerm(body, t)) || group.pattern?.exec(body)?.[0];
+      let literal;
+      if (group.origin === 'version') literal = [...versionTokens(body)].find(v => versions.has(v));
+      else literal = (!group.requireValue && terms.find(t => containsTerm(body, t))) || group.pattern?.exec(body)?.[0];
       // 手工项目名可限定主体。只命中项目标签而正文没有佐证，仍然拒绝注入。
-      const term = literal || terms.find(t => projects.includes(t));
+      const term = literal || (group.origin !== 'attribute' && terms.find(t => projects.includes(t)));
       if (!term) continue;
       if ((actions.has(group.key) || group.key === '偏好') && negated(body, term) !== negated(query, group.surface)) continue;
       const direct = term === group.surface;
@@ -150,14 +201,14 @@ export function lexicalSignals(entries, input, { keywordAliases, plan = {} } = {
     const coverage = hits.length / groups.length;
     const focal = ({ key }) => !actions.has(key) && !weak.has(key);
     // “门锁的电池品牌”里，主题与部件同时命中也不能替代最后询问的属性。
-    const missingAttribute = groups.length >= 3 && query.includes('的') && missing.some(g =>
-      focal(g) && query.replace(/[?？。!！]+$/u, '').endsWith(g.surface));
+    const missingAttribute = groups.length >= 2 && asksProperty && missing.some(g =>
+      focal(g) && (requested.endsWith(g.surface) || property?.includes(g.surface)));
+    // Mask positions refer to this query only. No query words are stored in the mask.
+    const conceptMask = hits.reduce((mask, hit) => mask | (1 << groups.indexOf(hit.group)), 0);
     const partial = hits.filter(h => focal(h.group)).length < 2;
     if (!structured) {
-      // 无提示时保留原 BM25，只拦截同名主体但缺少本库其他记录明确包含的主题。
-      if (missingAttribute || (hits.length === 1 && missing.some(g => focal(g) && frequencies.has(g)))) {
-        signals.set(entry, { conflict: true, bonus: 0, terms: [] });
-      }
+      const conflict = missingAttribute || (hits.length === 1 && missing.some(g => focal(g) && frequencies.has(g)));
+      if (hits.length || conflict) signals.set(entry, { conflict, bonus: 0, conceptMask, terms: [] });
       continue;
     }
     const conflict = missingAttribute || groups.every(g => g.origin==='attribute') ||
@@ -174,7 +225,7 @@ export function lexicalSignals(entries, input, { keywordAliases, plan = {} } = {
     const bonus = hits.reduce((s, { group, weight }) =>
       s + weight * Math.log(1 + (entries.length + 1) / (frequencies.get(group) + 0.5)), 0);
     signals.set(entry, {
-      conflict, qualified, coverage, matched: hits.length, terms: hits.map(h => h.term),
+      conflict, qualified, coverage, conceptMask, matched: hits.length, terms: hits.map(h => h.term),
       bonus: bonus * coverage * (intent && intent === entry.retrieval?.purpose ? 1.3 : 1),
     });
   }

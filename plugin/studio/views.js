@@ -287,6 +287,8 @@ function traceView(result, find) {
   if (!d?.excluded && !result.preview) return '';
   const reasons = {
     conflict: '检索线索冲突',
+    version: '版本号与问题不符',
+    'less-specific': '已有记录覆盖更多提问线索',
     name: '名称未匹配',
     weak: '相关证据不足',
     terms: '长问题匹配词不足',
@@ -364,7 +366,7 @@ export function answerView(result, state) {
   const stats = d
     ? [
         ['候选', d.candidates],
-        ['相关性过滤', d.rejected],
+        ['相关性过滤', (d.rejected ?? 0) + (d.partial ?? 0) + (d.lessSpecific ?? 0)],
         ['去重', d.duplicates],
         ['超出预算', d.overBudget],
         ['最终返回', result.count],

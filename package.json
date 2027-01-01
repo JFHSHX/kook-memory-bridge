@@ -1,6 +1,6 @@
 {
   "name": "kook-memory-bridge",
-  "version": "0.7.0-dev.1",
+  "version": "0.7.0-dev.2",
   "description": "KOOK 主库＋AES-256-GCM＋可重建缓存的 Hindsight 风格长期记忆引擎",
   "license": "MIT",
   "main": "src/bridge.js",
@@ -11,7 +11,7 @@
     "test:studio": "node test/studio.mjs",
     "bench:studio": "node standalone/benchmark.mjs",
     "test": "node test/e2e.js && node test/cli.mjs && node test/replay.mjs && cd plugin && npm test && cd .. && node standalone/scheduler.test.mjs && node standalone/cron.test.mjs && node standalone/scheduler-cron.test.mjs",
-    "test:relevance": "node plugin/test/injection-quality.mjs && node plugin/test/injection-search.mjs && node plugin/test/injection-context.mjs && node plugin/test/keyword-memory.mjs && node test/replay.mjs",
+    "test:relevance": "node plugin/test/injection-quality.mjs && node plugin/test/injection-search.mjs && node plugin/test/injection-context.mjs && node plugin/test/keyword-memory.mjs && node plugin/test/query-precision.mjs && node test/replay.mjs",
     "test:retain": "node plugin/test/retain-dedup.mjs && node plugin/test/retain-integrity.mjs",
     "test:standalone": "node standalone/scheduler.test.mjs && node standalone/cron.test.mjs && node standalone/scheduler-cron.test.mjs"
   },
