@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-import os from 'node:os';
-import path from 'node:path';
 import { __internals } from '../plugin/lib/index.js';
 import { loadConfig, resolveDataDir } from '../plugin/lib/core.js';
 import { createHttpServer } from '../plugin/lib/http-server.js';
@@ -10,6 +8,7 @@ const cfg = loadConfig({ dataDir }, dataDir);
 const tools = __internals.buildTools({ dataDir });
 const server = createHttpServer({
   tools,
+  workspace: { dir: dataDir, cfg },
   authToken: cfg.httpToken || process.env.KOOK_HTTP_TOKEN || '',
   host: process.env.KOOK_HTTP_HOST || cfg.httpHost || '127.0.0.1',
   port: Number(process.env.KOOK_HTTP_PORT || cfg.httpPort || 8787),

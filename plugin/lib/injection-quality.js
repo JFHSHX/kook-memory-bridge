@@ -18,6 +18,24 @@ export const DEFAULT_INJECTION_QUALITY = Object.freeze({
   minLongQueryMatchedTerms: 2,
 });
 
+export function injectionOptions(cfg = {}) {
+  return {
+    limit: Math.max(1, Math.min(10, Number(cfg.injectionLimit) || DEFAULT_INJECTION_QUALITY.limit)),
+    maxTokens: Number(cfg.injectionMaxTokens) || DEFAULT_INJECTION_QUALITY.maxTokens,
+    semanticThreshold: Number(cfg.injectionSemanticThreshold ?? DEFAULT_INJECTION_QUALITY.semanticThreshold),
+    semanticOnlyThreshold: Number(cfg.injectionSemanticOnlyThreshold ?? DEFAULT_INJECTION_QUALITY.semanticOnlyThreshold),
+    semanticMargin: Number(cfg.injectionSemanticMargin ?? DEFAULT_INJECTION_QUALITY.semanticMargin),
+    preferObservations: cfg.injectionPreferObservations !== false,
+    rerankerThreshold: Number(cfg.injectionRerankerThreshold ?? DEFAULT_INJECTION_QUALITY.rerankerThreshold),
+    minKeywordScore: Number(cfg.injectionMinKeywordScore ?? DEFAULT_INJECTION_QUALITY.minKeywordScore),
+    minKeywordCoverage: Number(cfg.injectionMinKeywordCoverage ?? DEFAULT_INJECTION_QUALITY.minKeywordCoverage),
+    relativeKeywordScore: Number(cfg.injectionRelativeKeywordScore ?? DEFAULT_INJECTION_QUALITY.relativeKeywordScore),
+    minTagScore: Number(cfg.injectionMinTagScore ?? DEFAULT_INJECTION_QUALITY.minTagScore),
+    longQueryTerms: Number(cfg.injectionLongQueryTerms ?? DEFAULT_INJECTION_QUALITY.longQueryTerms),
+    minLongQueryMatchedTerms: Number(cfg.injectionMinLongQueryMatchedTerms ?? DEFAULT_INJECTION_QUALITY.minLongQueryMatchedTerms),
+  };
+}
+
 const idOf = item => String(item?.entry?.id || item?.entry?.msgId || item?.id || '');
 const normalizedText = item => normalizeFactText(item.entry?.text || '');
 
@@ -99,6 +117,8 @@ export function selectInjectionResults(results = [], options = {}) {
   const topKeywordScore = Math.max(0, ...results.map(item => Number(item.sources?.keyword?.score || 0)));
   const acceptedBy = { tag: 0, reranker: 0, semantic: 0, keyword: 0, lexical: 0, cause: 0 };
   const accepted = [];
+  // Opt-in manual diagnostics only. Keep rejected text out of the response and automatic injection.
+  const excluded = options.explain ? new Map() : null;
   for (const item of results) {
     const sources = item.sources || {};
     const tagScore = Number(sources.tag?.score || 0);
@@ -109,10 +129,16 @@ export function selectInjectionResults(results = [], options = {}) {
     const lexical = sources.keyword?.lexical;
     const body = normalizedText(item);
     const tokens = new Set(tokenize(body));
-    if (lexical?.conflict && !explicitTag) continue;
+    if (lexical?.conflict && !explicitTag) {
+      excluded?.set(idOf(item), 'conflict');
+      continue;
+    }
     if (names.length && !(lexical?.qualified && lexical.coverage === 1)) {
       const entities = new Set((item.entry.entities || []).flatMap(e => tokenize(e.name || e)));
-      if (!names.some(name => tokens.has(name) || entities.has(name))) continue;
+      if (!names.some(name => tokens.has(name) || entities.has(name))) {
+        excluded?.set(idOf(item), 'name');
+        continue;
+      }
     }
     const matched = terms.filter(term => tokens.has(term) && !genericTerms.has(term));
     const exactPhrase = normalizedQuery.length >= 2 && matched.length > 0 && body.includes(normalizedQuery);
@@ -148,7 +174,18 @@ export function selectInjectionResults(results = [], options = {}) {
     } else if (independentSemantic || (semanticEvidence && keywordEvidence)) reason = 'semantic';
     else if (keywordEvidence) reason = lexicalEvidence ? 'lexical' : tagSupport ? 'tag' : 'keyword';
     // 非显式标签只加权，不允许“测试/部署”等常见别名单独触发注入。
-    if (!reason) continue;
+    if (!reason) {
+      if (excluded) {
+        let rejection = 'weak';
+        if (rerankerActive) rejection = 'reranker';
+        else if (!sufficientTerms) rejection = 'terms';
+        else if (keywordScore > 0 && keywordScore < lexicalFloor) rejection = 'keyword';
+        else if (keywordScore > 0 && keywordScore < topKeywordScore * quality.relativeKeywordScore) rejection = 'relative';
+        else if (keywordScore > 0 && coverage < quality.minKeywordCoverage) rejection = 'coverage';
+        excluded.set(idOf(item), rejection);
+      }
+      continue;
+    }
     acceptedBy[reason]++;
     const excerpt = evidenceExcerpt(item.entry.text, [options.query, ...(lexical?.terms || [])].join(' '));
     accepted.push({ ...item, excerpt, injectionReason: reason });
@@ -157,10 +194,20 @@ export function selectInjectionResults(results = [], options = {}) {
   const preferred = quality.preferObservations ? preferObservations(fitting, quality.limit) : fitting;
   const deduped = dedupeEvidenceResults(preferred);
   const packed = [];
+  if (excluded) {
+    for (const item of accepted) {
+      if (!fitting.includes(item)) excluded.set(idOf(item), 'budget');
+      else if (!deduped.results.includes(item)) excluded.set(idOf(item), 'duplicate');
+      else excluded.set(idOf(item), 'limit');
+    }
+  }
   let remaining = quality.maxTokens;
   for (const item of deduped.results) {
     const tokens = estimateTokens(item.excerpt);
-    if (tokens > remaining) continue;
+    if (tokens > remaining) {
+      excluded?.set(idOf(item), 'budget');
+      continue;
+    }
     packed.push({ ...item, tokens });
     remaining -= tokens;
     if (packed.length >= quality.limit) break;
@@ -178,9 +225,11 @@ export function selectInjectionResults(results = [], options = {}) {
       break;
     }
   }
+  if (excluded) for (const item of packed) excluded.delete(idOf(item));
   return {
     results: packed,
     stats: {
+      ...(excluded && { excluded: Array.from(excluded, ([id, reason]) => ({ id, reason })) }),
       candidates: results.length,
       relevant: accepted.length,
       rejected: results.length - accepted.length,

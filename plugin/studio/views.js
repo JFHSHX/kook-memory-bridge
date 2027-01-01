@@ -1,0 +1,487 @@
+import {
+  button,
+  empty,
+  icon,
+  esc,
+  num,
+  time,
+  options,
+  types,
+  typeOf,
+  typeLabel,
+  tags,
+  tagsOf,
+  entitiesOf,
+  matches,
+  memoryRow,
+} from './ui.js';
+import { graphView } from './graph.js';
+
+export const pages = {
+  graph: ['记忆图谱', 'waypoints'],
+  library: ['全部记忆', 'layers'],
+  timeline: ['时间线', 'rotate-ccw-clock'],
+  entities: ['实体与标签', 'tags'],
+  recall: ['召回调试', 'scan-search'],
+  reflect: ['记忆问答', 'messages-square'],
+  models: ['心智模型', 'brain-circuit'],
+  sync: ['数据同步', 'cloud-sync'],
+  settings: ['记忆库设置', 'settings'],
+};
+
+const formFooter = (text, glyph = 'check') =>
+  `<div class="actions"><button type="button" class="secondary" data-action="close">取消</button><button class="primary">${icon(glyph, 16)}${text}</button></div>`;
+export const brand = `<div class="brand"><img src="mark.svg" width="34" height="34" alt=""><strong>KOOK <span>Memory</span></strong></div>`;
+const fields = [
+  ['verbatim', '原文保存'],
+  ['chunks', '按段落切块'],
+  ['concise', '精简抽取'],
+  ['verbose', '详细抽取'],
+  ['custom', '自定义抽取'],
+];
+
+export function shell({ data: d, page, theme, collapsed }) {
+  const nav = (...items) =>
+    items
+      .map((id) => {
+        const [label, glyph] = pages[id];
+        return `<a href="#${id}" title="${label}" class="nav-item" ${page === id ? 'aria-current="page"' : ''}>
+      ${icon(glyph, 19)}<span>${label}</span>${id === 'library' ? `<small>${num(d.memories.length)}</small>` : ''}
+    </a>`;
+      })
+      .join('');
+  const hotkey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
+  return `<div class="frame ${collapsed ? 'narrow' : ''}">
+    <aside id="sidebar">
+      ${brand}
+      <button id="bank" title="切换记忆库" data-action="banks">
+        <span class="bank-icon">${icon('database', 17)}</span>
+        <span class="bank-title">${esc(d.bank)}</span>${icon('chevrons-up-down', 15)}
+      </button>
+      <nav><div class="nav-caption">工作空间</div>${nav('graph', 'library', 'timeline', 'entities')}
+        <div class="nav-caption">智能工具</div>${nav('recall', 'reflect', 'models')}</nav>
+      <div class="side-end">${nav('sync', 'settings')}
+        <div class="status-line"><button data-action="reload" title="重新读取本地索引"><i class="status-light"></i><span>${d.demo ? '本地演示' : '服务已连接'}</span></button><small>v${esc(d.version)}</small></div>
+      </div>
+    </aside>
+    <button type="button" class="scrim" data-action="menu" aria-label="关闭侧栏"></button>
+    <div class="workspace">
+      <header>
+        ${button('menu', 'panel-left', '切换侧栏')}<i class="divider"></i>
+        <h1>${pages[page][0]}</h1>${page === 'graph' ? '<span id="map-stats"></span>' : ''}
+        <div class="header-actions">
+          <button data-action="search" id="search" title="搜索记忆" aria-label="搜索记忆">
+            ${icon('search', 17)}<span>搜索记忆或实体</span><kbd>${hotkey}</kbd>
+          </button>
+          ${button('theme', theme === 'dark' ? 'sun' : 'moon', '切换明暗主题')}
+          <button data-action="add" class="primary add" aria-label="新建记忆">${icon('plus', 18)}<span>新建记忆</span></button>
+        </div>
+      </header>
+      <main></main>
+    </div>
+  </div>`;
+}
+
+function listToolbar(state) {
+  return `<div class="list-tools">
+    <label class="input-icon">${icon('search', 17)}<input id="query" type="search" aria-label="在当前页面搜索" placeholder="搜索正文、实体或标签" value="${esc(state.query)}"></label>
+    ${
+      state.page === 'entities'
+        ? `<div class="segment">${[
+            ['entity', '实体'],
+            ['tag', '标签'],
+          ]
+            .map(
+              ([key, title]) =>
+                `<button data-action="tab" data-value="${key}" aria-pressed="${state.tab === key}">${title}</button>`,
+            )
+            .join('')}</div>`
+        : `<label class="control">${icon('list-filter', 16)}<select id="type" aria-label="记忆类型">${options([['all', '全部类型'], ...Object.entries(types).map(([k, [v]]) => [k, v])], state.type)}</select>${icon('chevron-down', 14)}</label>
+    <label class="control">${icon('arrow-up-down', 16)}<select id="sort" aria-label="记忆排序">${options(
+      [
+        ['desc', '最新优先'],
+        ['asc', '最早优先'],
+      ],
+      state.sort,
+    )}</select>${icon('chevron-down', 14)}</label>`
+    }
+  </div>`;
+}
+export function directory(rows, tab) {
+  const items = new Map();
+  for (const row of rows) {
+    for (const value of tab === 'tag' ? tagsOf(row) : entitiesOf(row)) {
+      const key = value.normalize('NFKC').toLowerCase();
+      if (!items.has(key)) items.set(key, { value, rows: [] });
+      const item = items.get(key);
+      if (item.rows.at(-1) !== row) item.rows.push(row);
+    }
+  }
+  return [...items.values()].sort((a, b) => b.rows.length - a.rows.length);
+}
+
+export function resultsView(state) {
+  const { page, tab, query, type, data, sort, limit } = state;
+  const counter = (count, unit) => `<div class="summary-line">共 ${num(count)} ${unit}</div>`;
+  const more = (length) =>
+    length > limit
+      ? `<button data-action="more" class="secondary load">加载更多 · 剩余 ${length - limit} 条</button>`
+      : '';
+  const blank = empty(
+    'search',
+    '没有匹配结果',
+    '可以换一个关键词，或清除筛选条件。',
+    button('reset-list', 'rotate-ccw', '清除筛选', 'secondary'),
+  );
+  if (page === 'entities') {
+    const items = directory(data.memories, tab).filter((item) =>
+      item.value.toLowerCase().includes(query.trim().toLowerCase()),
+    );
+    if (!items.length)
+      return query
+        ? blank
+        : empty('tags', '这里还没有记录', '写入记忆时添加实体或标签，就能在这里查看关联原文。');
+    const rows = items
+      .slice(0, limit)
+      .map(({ value, rows }) => {
+        const hidden = tab === 'tag' && rows.every((m) => !m.tags.includes(value));
+        const glyph = tab === 'entity' ? 'box' : hidden ? 'lock-keyhole' : 'hash';
+        return `<button class="directory-item panel" data-action="${tab}" data-value="${esc(value)}">
+        <span class="badge-icon">${icon(glyph)}</span><span><strong>${esc(value)}</strong>
+        <small>${num(rows.length)} 条记忆${hidden ? ' · 私有' : ''}</small></span>${icon('chevron-right', 16)}
+      </button>`;
+      })
+      .join('');
+    return (
+      counter(items.length, tab === 'tag' ? '个标签' : '个实体') +
+      `<div class="directory">${rows}</div>` +
+      more(items.length)
+    );
+  }
+  const filtered = data.memories.filter((m) => (type === 'all' || type === typeOf(m)) && matches(m, query));
+  if (!filtered.length)
+    return data.memories.length
+      ? blank
+      : empty(
+          'layers',
+          '当前库还没有记忆',
+          '可通过右上角新建记忆，或从频道恢复已有索引。',
+          button('goto', 'cloud-sync', '数据同步', 'secondary', 'sync'),
+        );
+  if (sort === 'asc') filtered.reverse();
+  let prev = '';
+  return (
+    counter(filtered.length, '条记忆') +
+    `<div class="${page === 'timeline' ? 'timeline-path' : 'memory-list'}">` +
+    filtered
+      .slice(0, limit)
+      .map((m) => {
+        const date = time(m.ts, true).split(' ')[0];
+        const title = page === 'timeline' && date !== prev ? `<h3>${date}</h3>` : '';
+        prev = date;
+        return title + memoryRow(m);
+      })
+      .join('') +
+    '</div>' +
+    more(filtered.length)
+  );
+}
+function queryView(state) {
+  if (!state.data.index.present || state.data.index.error) {
+    return empty(
+      'hard-drive',
+      '需要本地索引',
+      state.data.index.error || '先预检频道并重建本地索引，或新建第一条记忆。',
+      button('goto', 'cloud-sync', '数据同步', 'secondary', 'sync'),
+    );
+  }
+  const recall = state.page === 'recall';
+  const features = state.data.features;
+  const remote = features.llm || features.embedding !== 'none' || features.externalRerank;
+  const label = recall ? '测试一次召回' : '向记忆库提问';
+  return `<section class="query-panel panel">
+    <h2>${icon(recall ? 'scan-search' : 'sparkles', 22)}${label}</h2>
+    <form id="ask">
+      <textarea name="query" required autofocus maxlength="4000" rows="3" placeholder="${recall ? '输入一句对话，查看哪些记忆会通过相关性门槛…' : '例如，我之前为什么关闭了 Embedding？'}">${esc(state.ask?.query)}</textarea>
+      <div class="query-footer">
+      ${
+        recall
+          ? `<label class="control"><select name="mode" aria-label="检索方式">${options(
+              [
+                ['related', '相关性筛选'],
+                ['all', '普通召回'],
+              ],
+              state.ask?.mode,
+            )}</select>${icon('chevron-down', 14)}</label>
+      <label>上限 <input name="limit" type="number" min="1" max="10" required value="${state.ask?.limit || features.limit}"></label>`
+          : `<small>${features.llm ? '生成带有来源的回答' : '证据模式 · 显示关联原文'}</small>`
+      }
+      <button class="primary">${icon(recall ? 'search' : 'send', 16)}${recall ? '开始测试' : '提问'}</button></div>
+    </form>
+    <p class="muted">${remote ? '检索会按服务端配置调用模型，可能发送问题或候选记忆。' : '当前使用本地关键词和标签检索。'}${recall ? '相关性筛选沿用自动注入的门槛和去重规则。' : ''}</p>
+  </section><div id="answers">${state.answer || ''}</div>`;
+}
+function traceView(result, find) {
+  const d = result.diagnostics;
+  if (!d?.excluded) return '';
+  const reasons = {
+    conflict: '检索线索冲突',
+    name: '名称未匹配',
+    weak: '相关证据不足',
+    terms: '长问题匹配词不足',
+    keyword: '关键词分数过低',
+    relative: '与最佳匹配分差过大',
+    coverage: '关键词覆盖率不足',
+    reranker: '未通过重排与证据门槛',
+    duplicate: '重复正文或同源证据',
+    limit: '已达条数上限',
+    budget: '文本预算不足',
+    llm: '语言模型重排移除',
+  };
+  const excluded = d.excluded
+    .map(({ id, reason }) => {
+      const row = find(id);
+      const label = reasons[reason] || reason;
+      if (!row) return `<p class="muted">${esc(id)} · ${esc(label)}</p>`;
+      return `<button class="trace-row" data-action="${row.modelId ? 'model' : 'memory'}" data-value="${esc(row.modelId || row.id)}">
+      <small>${esc(label)}</small><span>${esc(row.name || row.text)}</span>${icon('chevron-right', 15)}</button>`;
+    })
+    .join('');
+  return `<div class="trace">
+    ${excluded ? `<details class="panel"><summary>未返回的候选 · ${d.excluded.length}</summary>${excluded}</details>` : ''}
+    ${
+      result.preview
+        ? `<details class="panel"><summary>注入预览 · 约 ${num(d.tokens)} tokens</summary>
+      <pre>${esc(result.preview)}</pre></details>`
+        : ''
+    }
+  </div>`;
+}
+export function answerView(result, state) {
+  const d = result.diagnostics;
+  const reason = {
+    keyword: '关键词',
+    lexical: '关键词与别名',
+    semantic: '语义',
+    tag: '标签',
+    cause: '直接原因',
+    reranker: '重排',
+  };
+  const find = (id) =>
+    state.data.memories.find((m) => m.id === id) || state.data.models.find((m) => m.id === id);
+  const rows =
+    result.hits ||
+    (result.evidence
+      ? Object.values(result.evidence).flat()
+      : (result.basedOn || []).map(find).filter(Boolean));
+  const stats = d
+    ? [
+        ['候选', d.candidates],
+        ['相关性过滤', d.rejected],
+        ['去重', d.duplicates],
+        ['超出预算', d.overBudget],
+        ['最终返回', result.count],
+      ]
+    : [];
+  const metrics = stats
+    .map(([label, count]) => `<div><small>${label}</small><strong>${count ?? '—'}</strong></div>`)
+    .join('');
+  const planner = { local: '本地', llm: '语言模型', cache: '缓存', timeout: '已超时', error: '调用失败' };
+  const overview = d
+    ? `<div class="panel metrics">${metrics}</div><div class="muted">用时 ${Number(d.durationMs)} ms · 查询规划 ${esc(planner[d.planner] || d.planner)} · 向量 ${d.embedding === 'disabled' ? '关闭' : esc(d.embedding)} · 排序 ${esc(d.reranker?.toUpperCase())}${d.fallback ? ' · 回退原因 ' + esc(d.fallback) : ''}</div>`
+    : '';
+  return (
+    overview +
+    (result.answer ? `<article class="panel prose">${esc(result.answer)}</article>` : '') +
+    (rows.length
+      ? `<h3>${state.page === 'recall' ? '召回结果' : '检索证据'} · ${rows.length}</h3><div class="memory-list">` +
+        rows
+          .map((row) => {
+            const badge = result.basedOn?.includes(row.id)
+              ? '回答已引用'
+              : row.reason
+                ? reason[row.reason] || row.reason
+                : Number.isFinite(row.score)
+                  ? '得分 ' + row.score.toFixed(4)
+                  : '';
+            const full = find(row.id);
+            if (full?.modelId) return button('model', 'brain-circuit', full.name, 'secondary', full.modelId);
+            return memoryRow({ ...full, ...row }, badge ? `<small>${esc(badge)}</small>` : '', true);
+          })
+          .join('') +
+        '</div>'
+      : result.answer
+        ? ''
+        : empty('scan-search', '没有命中相关记忆', '换一个更具体的项目名、实体或标签再试。')) +
+    traceView(result, find)
+  );
+}
+
+function syncView(state) {
+  const { data: d, preview } = state;
+  const ready = preview?.ok && preview.failed === 0 && preview.imported > 0;
+  const metric = (label, value) =>
+    `<div><small>${label}</small><strong>${value == null ? '—' : num(value)}</strong></div>`;
+  return `<h2>索引与频道</h2><p class="muted">${d.demo ? '演示使用临时模拟频道，退出服务后清空。' : '预检读取所有已配置频道，验证消息能否用当前密钥解密。'}</p>
+  <section class="panel settings-panel">
+    <h3>${icon('hard-drive')}本地索引</h3>
+    <div class="metrics">${metric('全部库 · 索引行', d.index.present ? d.index.total : null)}${metric('当前库 · 原始记忆', d.memories.filter((m) => m.kind === 'memory').length)}${metric('当前库 · 观察', d.memories.filter((m) => m.kind === 'observation').length)}${metric('当前库 · 心智模型', d.models.length)}</div>
+    <p>上次重建　${time(d.index.lastRebuildAt, true)}　${d.index.lastRebuildEntries != null ? num(d.index.lastRebuildEntries) + ' 行' : ''}</p>
+    <p>索引行数包含全部库的记忆、观察、模型、文档分块与配置。${esc(d.index.error)}</p>
+  </section>
+  <section class="panel settings-panel">
+    <h3>${icon('cloud')}KOOK 频道</h3>
+    ${!d.features.bot || !d.features.channel ? '<p class="problem">请在数据目录的 config.json 中配置 botToken 和频道，并确认使用原加密密钥。重启服务后再预检。</p>' : ''}
+    ${
+      preview
+        ? `<div class="metrics">${metric('扫描消息', preview.scanned)}${metric('可导入', preview.imported)}${metric('普通消息', preview.non_memory)}${metric('失败', preview.failed)}</div>
+    <p>${preview.ok ? '预检完成 · ' + time(preview.at) : esc(preview.error)}${preview.ok && d.index.total != null ? '　相差 ' + num(Math.abs(preview.imported - d.index.total)) + ' 行' : ''}</p>`
+        : '<p>先预检，核对可导入数量后再重建。重建将替换所有记忆库的本地索引。</p>'
+    }
+    <div class="toolbar">${button('preview', 'scan-search', '预检频道', 'secondary')}<button class="primary" data-action="rebuild" ${ready ? '' : 'disabled'}>${icon('refresh-cw', 16)}重建本地索引</button></div>
+  </section>`;
+}
+
+function settingsView({ data: d }) {
+  const c = d.config,
+    f = d.features;
+  const info = [
+    ['服务模式', d.demo ? '本地演示' : 'KOOK Memory Bridge'],
+    ['机器人凭据', f.bot ? '已配置' : '待配置'],
+    ['频道', f.channel ? '已配置' : '待配置'],
+    ['语言模型', f.llm ? '已配置' : '待配置'],
+    ['Embedding', f.embedding === 'none' ? '关闭' : f.embedding],
+    ['注入上限', f.limit + ' 条'],
+    ['去重模式', f.dedup],
+  ];
+  return `<section class="panel settings-panel">
+    <h3>${icon('server')}服务配置</h3>
+    <dl>${info.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+    <p>${d.demo ? '演示使用独立的临时记忆库。要连接真实数据，请在服务端指定 KOOK_MEMORY_HOME 并启动 standalone/http.mjs。' : '凭据、向量与模型选项由服务端 config.json 管理。'}</p>
+    <div class="toolbar">${button('reload', 'refresh-cw', '刷新索引视图', 'secondary')}${d.authenticated ? button('logout', 'log-out', '断开会话', 'secondary') : ''}</div>
+  </section>
+  <form class="panel settings-panel" id="bank-config"><h3>${icon('database')}${esc(d.bank)}</h3>
+    <label>默认写入模式<select name="retainExtractionMode">${options(fields, c.retainExtractionMode)}</select></label>
+    <label class="checkline">启用观察<input type="checkbox" class="switch" name="enableObservations" ${c.enableObservations ? 'checked' : ''}></label>
+    <label class="checkline">优先召回观察<input type="checkbox" class="switch" name="recallPreferObservations" ${c.recallPreferObservations ? 'checked' : ''}></label>
+    <label>记忆抽取要求<textarea rows="2" name="retainMission">${esc(c.retainMission)}</textarea></label>
+    <label>问答要求<textarea rows="2" name="reflectMission">${esc(c.reflectMission)}</textarea></label>
+    <button class="primary">${icon('save', 16)}保存到当前记忆库</button>
+  </form>`;
+}
+export function pageView(state) {
+  if (state.page === 'graph') return graphView(state);
+  let body;
+  const d = state.data;
+  if (['library', 'timeline', 'entities'].includes(state.page)) {
+    body = listToolbar(state) + `<div id="results">${resultsView(state)}</div>`;
+  } else if (state.page === 'models') {
+    body =
+      `<div class="toolbar"><p class="muted">共 ${d.models.length} 个模型</p>${button('new-model', 'plus', '新建模型', 'secondary')}</div>` +
+      (d.models.length
+        ? d.models
+            .map(
+              (m) => `<button class="panel model" data-action="model" data-value="${esc(m.modelId)}">
+        <span class="badge-icon">${icon('brain-circuit', 22)}</span><span><strong>${esc(m.name)}</strong>
+        <small>${esc(m.question)}</small></span><small>${m.stale ? '待更新' : '已就绪'}</small>${icon('chevron-right')}</button>`,
+            )
+            .join('')
+        : empty(
+            'brain-circuit',
+            '还没有心智模型',
+            '设定一个长期关注的问题，从相关记忆中持续生成摘要。刷新模型需要配置 LLM。',
+          ));
+  } else if (state.page === 'sync') body = syncView(state);
+  else if (state.page === 'settings') body = settingsView(state);
+  else body = queryView(state);
+  return `<section class="content ${state.page}">${body}</section>`;
+}
+
+export function memoryForm(state, row) {
+  return `<form id="write" data-id="${esc(row?.id)}">
+    <div class="form-body">
+      <label>记忆正文<textarea autofocus name="text" rows="5" maxlength="${row ? 3500 : 100000}" placeholder="记录一个事实、偏好或决定…" required>${esc(row?.text)}</textarea></label>
+      ${
+        row
+          ? ''
+          : `<div class="fields"><label>记忆类型<select name="factType">${options(
+              Object.entries(types).map(([id, [name]]) => [id, name]),
+              'world',
+            )}</select></label>
+      <label>写入方式<select name="mode">${options([['verbatim', '原文保存'], ['chunks', '自动分块'], ...(state.data.features.llm ? fields.slice(2, 4) : [])], 'verbatim')}</select></label></div>
+      <label id="entity-field">关联实体<input name="entities" placeholder="例如 KOOK, Hindsight"></label>`
+      }
+      <label>私有标签 <small>仅密文可见，逗号分隔</small><input name="privateTags" value="${esc(row?.privateTags?.join(', '))}" placeholder="#project/银杉, #topic/检索"></label>
+      <label>公开标签 <small>在 KOOK 频道明文显示</small><input name="tags" value="${esc(row?.tags?.join(', '))}" placeholder="#fact"></label>
+      <small>${state.data.demo ? '操作只影响本次演示。' : '保存至 ' + esc(state.data.bank) + '，请勿写入密钥。'}</small>
+    </div>${formFooter(row ? '保存修改' : '写入记忆', 'check')}
+  </form>`;
+}
+
+export function detail(row, state) {
+  const data = state.data;
+  const links = new Map(
+    data.memories.flatMap((m) => [
+      [m.id, m],
+      [m.msgId, m],
+    ]),
+  );
+  const relations = {
+    temporal: '时间',
+    semantic: '语义',
+    entity: '共享实体',
+    causes: '引发',
+    caused_by: '源自',
+    enables: '促成',
+    prevents: '阻止',
+  };
+  const sources = new Map();
+  function associate(id, reason) {
+    const related = links.get(String(id));
+    if (!related || related === row) return;
+    if (!sources.has(related)) sources.set(related, new Set());
+    sources.get(related).add(reason);
+  }
+  for (const id of row.sourceMemoryIds || []) associate(id, '原始证据');
+  for (const l of row.links) associate(l.target, relations[l.type] || l.type);
+  for (const m of data.memories) {
+    if (m.sourceMemoryIds?.includes(row.id)) associate(m, '引用此记忆');
+    for (const link of m.links)
+      if (link.target === row.id || link.target === row.msgId) {
+        associate(m, '入链 · ' + (relations[link.type] || link.type));
+      }
+  }
+  const info = [
+    ['写入时间', time(row.ts, true)],
+    ['发生时间', row.occurredStart && time(row.occurredStart, true)],
+    ['提及时间', row.mentionedAt && time(row.mentionedAt, true)],
+    ['编辑时间', row.editedAt && time(row.editedAt, true)],
+    ['失效时间', row.retrieval?.validUntil && time(row.retrieval.validUntil, true)],
+    ['关键词', row.retrieval?.keywords?.join('、')],
+    ['上下文', row.context],
+    ['文档 ID', row.documentId],
+    ['分片', row.splitTotal && row.splitIndex + 1 + ' / ' + row.splitTotal],
+    ['分块', row.chunkTotal && row.chunkIndex + 1 + ' / ' + row.chunkTotal],
+    ['记忆 ID', row.id],
+  ];
+  return `<div class="form-body details">
+    <div class="meta">${typeLabel(row)}${row.inactive ? '已失效' : ''}<time>${time(row.ts, true)}</time></div>
+    <div class="prose">${esc(row.text)}</div><div class="chips">${tags(row)}</div>
+    <div class="toolbar">${button('locate', 'waypoints', '图谱定位', 'secondary', row.id)}
+      ${button('copy', 'copy', '复制原文', 'icon-btn', row.id)}
+      ${button('edit', 'pencil', '编辑', 'secondary', row.id)}${button('delete', 'trash', '删除', 'icon-btn danger', row.id)}</div>
+    ${
+      row.entities.length
+        ? `<h3>关联实体</h3><div class="chips">${entitiesOf(row)
+            .map((name) => button('entity', 'box', name, 'chip', name))
+            .join('')}</div>`
+        : ''
+    }
+    <dl>${info
+      .filter(([, value]) => value)
+      .map(([key, value]) => `<dt>${key}</dt><dd>${esc(value)}</dd>`)
+      .join('')}</dl>
+    ${sources.size ? `<h3>关联记忆 · ${sources.size}</h3>${[...sources].map(([m, labels]) => memoryRow(m, '<small>' + esc([...labels].join(' · ')) + '</small>', true)).join('')}` : ''}
+  </div>`;
+}
+export { formFooter };

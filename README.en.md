@@ -6,6 +6,14 @@ An encrypted long-term memory engine on KOOK, reimplementing the core memory loo
 
 With embeddings disabled and an LLM configured, `queryPlanner=auto` can send a personal or historical query and the UTC date to the model when local evidence is insufficient. Set it to `off` to disable query planning. Optional LLM reranking is off by default. See the [Chinese upgrade and evaluation guide](docs/keyword-memory.md).
 
+## Local studio
+
+Use Node.js 20 or later. Run `npm run demo` for an isolated, disposable sample or `npm start` to open an existing workspace. When no workspace is configured, the latter starts the demo. To always use a real directory, run `KOOK_MEMORY_HOME="$HOME/.dsh/kook-memory" npm start`. Open [the local dashboard](http://127.0.0.1:8787/).
+
+![KOOK Memory graph with synthetic records](docs/studio.jpg)
+
+Explore linked records, inspect evidence, compare recall with filtered injection, or preview a channel rebuild. The UI is in Chinese. A connected workspace allows real edits and deletions. Keep the server on loopback and set `KOOK_HTTP_TOKEN` for authentication. See the [studio guide in Chinese](docs/studio.md).
+
 ## What works
 
 - Full-history pagination and atomic cache rebuilds; stable IDs equal KOOK `msgId`

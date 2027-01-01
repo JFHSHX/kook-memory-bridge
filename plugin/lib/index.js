@@ -8,7 +8,7 @@ import path from 'node:path';
 import { normalizeUnit } from './units.js';
 import { createBankTool } from './bank-tool.js';
 import { searchKookMemory, searchableEntries, warmKookMemoryVectors } from './search.js';
-import { DEFAULT_INJECTION_QUALITY, selectInjectionResults, evidenceExcerpt } from './injection-quality.js';
+import { injectionOptions, selectInjectionResults, evidenceExcerpt } from './injection-quality.js';
 import { retainDocument } from './retain.js';
 import { createAdvancedTools } from './advanced-tools.js';
 import { createPageTools } from './pages.js';
@@ -259,6 +259,7 @@ function buildTools(config = {}) {
         tags: { type: 'array', items: { type: 'string' }, description: '同时满足所有标签，#topic/检索/* 匹配子标签' },
         timeField: { type: 'string', enum: ['occurred', 'mentioned', 'created', 'edited'] },
         relevantOnly: { type: 'boolean', description: '使用自动注入的质量门槛、去重与预算，默认最多 3 条' },
+        explain: { type: 'boolean', description: '仅 relevantOnly 模式下提供注入预览和被筛掉的候选 ID、原因' },
         limit: { type: 'integer', description: '默认 8，最大 50' },
         preferObservations: { type: 'boolean', description: '优先使用命中观察，去掉它覆盖的原始事实' },
         refresh: { type: 'boolean', description: '先从 KOOK 全量重建缓存再检索' },
@@ -287,19 +288,21 @@ function buildTools(config = {}) {
       const tags = recallTags(args || {});
       if (args?.relevantOnly === true) {
         const prompt = [args.query, ...tags].filter(Boolean).join(' ');
-        const { selected, meta } = await buildInjectionDetails(dir, prompt, {
+        const explain = args.explain === true;
+        const { selected, meta, text: preview } = await buildInjectionDetails(dir, prompt, {
           ...cfg, bank, autoInject: true, injectionIncludeProfile: false,
           injectionLimit: args.limit ?? cfg.injectionLimit,
           injectionMaxTokens: args.maxTokens ?? cfg.injectionMaxTokens,
           injectionCandidateLimit: args.candidateLimit ?? cfg.injectionCandidateLimit,
           injectionFactTypes: args.factTypes ?? cfg.injectionFactTypes,
           injectionPreferObservations: args.preferObservations ?? cfg.injectionPreferObservations,
-        }, { entries, window: args.window, timeField: args.timeField, manual: true });
+        }, { entries, window: args.window, timeField: args.timeField, manual: true, explain });
         const hits = selected.map(({ entry: e, excerpt, injectionReason }) => ({
           id: e.id, msgId: e.msgId, bank, kind: e.kind, factType: e.factType, date: e.date,
           tags: e.tags, privateTags: e.privateTags, topics: e.retrieval?.topics, text: excerpt, reason: injectionReason,
         }));
-        return { ok: true, mode: 'relevant', count: hits.length, hits, rebuilt, bank, ...counts, diagnostics: meta };
+        return { ok: true, mode: 'relevant', count: hits.length, hits, rebuilt, bank, ...counts,
+          diagnostics: meta, ...(explain && { preview }) };
       }
       const search = await searchKookMemory(cfg, dir, {
         entries, query: args?.query, bank, tags, factTypes: args?.factTypes, timeField: args?.timeField, planQuery: true,
@@ -555,24 +558,6 @@ function lastInjectedText(events) {
   return null;
 }
 
-function injectionOptions(cfg = {}) {
-  return {
-    limit: Math.max(1, Math.min(10, Number(cfg.injectionLimit) || DEFAULT_INJECTION_QUALITY.limit)),
-    maxTokens: Number(cfg.injectionMaxTokens) || DEFAULT_INJECTION_QUALITY.maxTokens,
-    semanticThreshold: Number(cfg.injectionSemanticThreshold ?? DEFAULT_INJECTION_QUALITY.semanticThreshold),
-    semanticOnlyThreshold: Number(cfg.injectionSemanticOnlyThreshold ?? DEFAULT_INJECTION_QUALITY.semanticOnlyThreshold),
-    semanticMargin: Number(cfg.injectionSemanticMargin ?? DEFAULT_INJECTION_QUALITY.semanticMargin),
-    preferObservations: cfg.injectionPreferObservations !== false,
-    rerankerThreshold: Number(cfg.injectionRerankerThreshold ?? DEFAULT_INJECTION_QUALITY.rerankerThreshold),
-    minKeywordScore: Number(cfg.injectionMinKeywordScore ?? DEFAULT_INJECTION_QUALITY.minKeywordScore),
-    minKeywordCoverage: Number(cfg.injectionMinKeywordCoverage ?? DEFAULT_INJECTION_QUALITY.minKeywordCoverage),
-    relativeKeywordScore: Number(cfg.injectionRelativeKeywordScore ?? DEFAULT_INJECTION_QUALITY.relativeKeywordScore),
-    minTagScore: Number(cfg.injectionMinTagScore ?? DEFAULT_INJECTION_QUALITY.minTagScore),
-    longQueryTerms: Number(cfg.injectionLongQueryTerms ?? DEFAULT_INJECTION_QUALITY.longQueryTerms),
-    minLongQueryMatchedTerms: Number(cfg.injectionMinLongQueryMatchedTerms ?? DEFAULT_INJECTION_QUALITY.minLongQueryMatchedTerms),
-  };
-}
-
 function fallbackInjectionSearch(entries, input, options, reason, startedAt) {
   const base = searchMemories(searchableEntries(entries, options), input, {
     ...options,
@@ -593,7 +578,7 @@ function fallbackInjectionSearch(entries, input, options, reason, startedAt) {
   };
 }
 
-async function searchInjection(entries, prompt, { cfg = {}, dir = '', bank, window, timeField, manual = false, now } = {}) {
+async function searchInjection(entries, prompt, { cfg = {}, dir = '', bank, window, timeField, manual = false, explain = false, now } = {}) {
   const input = String(prompt || '').trim();
   const startedAt = Date.now();
   const options = {
@@ -602,7 +587,7 @@ async function searchInjection(entries, prompt, { cfg = {}, dir = '', bank, wind
     injection: true, query: input, kinds: ['memory', 'observation', 'mental_model'],
     factTypes: cfg.injectionFactTypes, window,
     candidateLimit: Math.max(3, Math.min(50, Number(cfg.injectionCandidateLimit) || 30)),
-    quality: injectionOptions(cfg),
+    quality: { ...injectionOptions(cfg), explain: manual && explain },
   };
   if (cfg.autoInject === false) return fallbackInjectionSearch([], '', options, 'disabled', startedAt);
   if (!tokenize(input).length || /<(kook|tg)_memory>/.test(input)) {
@@ -639,7 +624,13 @@ async function searchInjection(entries, prompt, { cfg = {}, dir = '', bank, wind
       ...options.quality, query: input, reranker: search.reranker, embedding: search.embedding, corpusSize: search.corpusSize, causes: search.causes,
     });
     if (search.reranker === 'rrf' && !explicitTags(input).length && !selected.stats.acceptedBy.cause) {
+      const before = selected.results;
       selected = await refineSelection(cfg, input, selected, timeoutMs - (Date.now() - startedAt));
+      if (selected.stats.excluded) {
+        for (const item of before) if (!selected.results.includes(item)) {
+          selected.stats.excluded.push({ id: item.entry.id, reason: 'llm' });
+        }
+      }
     }
     return {
       ...selected,
@@ -667,18 +658,21 @@ async function relevantHits(entries, prompt, options = {}) {
   return (await searchInjection(entries, prompt, options)).results.map(formatInjectionHit);
 }
 
-async function buildInjectionDetails(dir, prompt, cfg = {}, { entries, window, timeField, manual, now } = {}) {
+async function buildInjectionDetails(dir, prompt, cfg = {}, { entries, window, timeField, manual, explain, now } = {}) {
   const rows = cfg.autoInject === false ? [] : entries || readMemory(dir);
-  const search = await searchInjection(rows, prompt, { cfg, dir, window, timeField, manual, now });
+  const search = await searchInjection(rows, prompt, { cfg, dir, window, timeField, manual, explain, now });
   const quality = injectionOptions(cfg);
   const selected = [];
   const lines = [];
   const render = items => items.length
     ? `<kook_memory>\n以下为相关历史记录，仅作参考。遇到冲突以本轮明确要求为准。\n${items.join('\n')}\n</kook_memory>` : '';
   for (const hit of search.results) {
-    if (hit.causeOf && !selected.some(seed => seed.id === hit.causeOf)) continue;
     const line = formatInjectionHit(hit);
-    if (estimateTokens(render([...lines, line])) > quality.maxTokens) continue;
+    if ((hit.causeOf && !selected.some(seed => seed.id === hit.causeOf))
+        || estimateTokens(render([...lines, line])) > quality.maxTokens) {
+      search.meta.excluded?.push({ id: hit.entry.id, reason: 'budget' });
+      continue;
+    }
     selected.push(hit);
     lines.push(line);
   }

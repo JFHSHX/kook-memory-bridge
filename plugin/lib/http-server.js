@@ -1,9 +1,27 @@
 import http from 'node:http';
+import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
+import { workspaceSnapshot } from './workspace.js';
+
+const assets = new Map([
+  ['index.html', 'text/html'], ['studio.css', 'text/css'], ['icons.svg', 'image/svg+xml'],
+  ['mark.svg', 'image/svg+xml'], ['inter.woff2', 'font/woff2'],
+  ...['studio', 'graph', 'views', 'ui'].map(name => [name + '.js', 'text/javascript']),
+]);
+
+async function serveStudio(res, asset) {
+  const bytes = await readFile(new URL('../studio/' + asset, import.meta.url));
+  res.writeHead(200, {
+    'Content-Type': assets.get(asset), 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'self'; object-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  });
+  res.end(bytes);
+}
 
 const clean = value => String(value || '').replace(/Bearer\s+\S+/gi, 'Bearer <redacted>').slice(0, 500);
 
-export function createHttpServer({ tools, authToken = '', host = '127.0.0.1', port = 8787 }) {
+export function createHttpServer({ tools, workspace, authToken = '', host = '127.0.0.1', port = 8787 }) {
   let started;
   const registry = typeof tools === 'function' ? tools : () => tools;
   const find = name => registry().find(def => def.name === name);
@@ -21,7 +39,20 @@ export function createHttpServer({ tools, authToken = '', host = '127.0.0.1', po
     };
     try {
       const url = new URL(req.url, 'http://localhost');
+      // The static application contains no data. All data routes require the same API credentials.
+      const asset = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+      if (workspace && req.method === 'GET' && assets.has(asset)) return await serveStudio(res, asset);
+      if (workspace && req.headers.origin && req.headers.origin !== 'http://' + req.headers.host
+          && req.headers.origin !== 'https://' + req.headers.host) {
+        return send(403, { ok: false, error: '只允许同源网页访问' });
+      }
+      if (workspace && !authToken && !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '')) {
+        return send(403, { ok: false, error: '请通过本机地址访问控制台' });
+      }
       if (authToken && req.headers.authorization !== 'Bearer ' + authToken) return send(401, { ok: false, error: 'unauthorized' });
+      if (workspace && req.method === 'GET' && url.pathname === '/v1/workspace') {
+        return send(200, workspaceSnapshot(workspace, url.searchParams.get('bank')));
+      }
       if (req.method === 'GET' && url.pathname === '/healthz') return send(200, { ok: true, status: 'ok', tools: registry().length, uptimeMs: Date.now() - started });
       if (req.method === 'GET' && url.pathname === '/v1/status') return send(200, await execute('kook_status', {}));
       if (req.method === 'GET' && url.pathname === '/v1/tools') return send(200, { ok: true, tools: registry().map(def => ({ name: def.name, description: def.description, parameters: def.parameters })) });
@@ -76,7 +107,8 @@ export function createHttpServer({ tools, authToken = '', host = '127.0.0.1', po
         server.listen(requestedPort, requestedHost, () => { server.off('error', onError); resolve(); });
       });
       const address = server.address();
-      return { ok: true, url: 'http://' + requestedHost + ':' + address.port, host: requestedHost, port: address.port };
+      const hostname = requestedHost.includes(':') ? '[' + requestedHost + ']' : requestedHost;
+      return { ok: true, url: 'http://' + hostname + ':' + address.port, host: requestedHost, port: address.port };
     },
     async stop() { await new Promise(resolve => server.close(() => resolve())); return { ok: true }; },
   };
@@ -100,7 +132,7 @@ export function createHttpTools({ cfg, dir, tools }) {
       if (args.action === 'status') return { ok: true, running: Boolean(running), ...(running ? { url: running.url } : {}) };
       if (args.action === 'start') {
         if (running) return { ok: true, running: true, url: running.url };
-        const service = createHttpServer({ tools, authToken: cfg.httpToken || process.env.KOOK_HTTP_TOKEN || '', host: args.host || cfg.httpHost || '127.0.0.1', port: args.port ?? cfg.httpPort ?? 8787 });
+        const service = createHttpServer({ tools, workspace: { cfg, dir }, authToken: cfg.httpToken || process.env.KOOK_HTTP_TOKEN || '', host: args.host || cfg.httpHost || '127.0.0.1', port: args.port ?? cfg.httpPort ?? 8787 });
         const address = await service.start();
         running = service;
         running.url = address.url;

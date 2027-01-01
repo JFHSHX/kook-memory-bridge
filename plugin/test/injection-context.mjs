@@ -71,7 +71,21 @@ try {
     assert.deepEqual(result.hits.map(x => x.id), expected, query);
     assert.equal(result.count, result.diagnostics.returned);
     assert.equal(result.entries, rows.length);
+    assert.ok(!('excluded' in result.diagnostics) && !('preview' in result));
+    const trace = await recall.execute({ query, relevantOnly: true, explain: true });
+    assert.deepEqual(trace.hits, result.hits);
+    assert.equal(Boolean(trace.preview), Boolean(result.count));
+    for (const item of trace.diagnostics.excluded) {
+      assert.deepEqual(Object.keys(item), ['id', 'reason']);
+      assert.ok(!expected.includes(item.id) && item.id !== 'foreign' && !trace.preview.includes(item.id + ' ['));
+    }
   }
+  const tagged = await recall.execute({ query: '#topic/testing', relevantOnly: true, explain: true });
+  assert.ok(tagged.diagnostics.excluded.some(item => item.id === 'build' && item.reason === 'duplicate'));
+  assert.match(tagged.preview, /<kook_memory>[\s\S]*build-obs/);
+  const limited = await recall.execute({ query: '简体中文回复', relevantOnly: true, explain: true, maxTokens: 5 });
+  assert.equal(limited.preview, '');
+  assert.ok(limited.diagnostics.excluded.some(item => item.id === 'prefs' && item.reason === 'budget'));
   assert.equal((await recall.execute({ relevantOnly: true })).count, 0);
   assert.ok((await recall.execute({ limit: 1 })).count === 1);
   assert.deepEqual((await recall.execute({ tag: 'topic/testing', relevantOnly: true })).hits.map(h => h.id), ['build-obs']);

@@ -1,5 +1,7 @@
 # 独立 Mental Model 调度器
 
+要在浏览器里管理记忆、查看图谱或调试召回，请从仓库根目录运行 `npm start`。详见[控制台指南](../docs/studio.md)。调度器独立运行。
+
 这是一个**独立 Node.js 程序**：不调用 Hindsight API，不使用 DSH schedule_create，也不需要 DSH agent 会话。它只复用 kook-memory-bridge 自身的插件模块和 KOOK 数据目录。
 
 ## 能力
