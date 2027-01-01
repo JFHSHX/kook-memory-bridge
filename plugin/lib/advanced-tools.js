@@ -18,6 +18,8 @@ import { ConsolidationRunner } from './consolidation-state.js';
 import { runtimeQuestion, runtimeReply } from './identity.js';
 import { queryView, viewFields, selectView } from './fact-state.js';
 import { validateCron } from './cron.mjs';
+import { withMessageLock } from './retain-lock.js';
+import { recordRevision } from './reconcile.js';
 
 const output = render => ({ schema: { type: 'object' }, render });
 const text = value => [{ type: 'text', text: value }];
@@ -133,20 +135,28 @@ export function createAdvancedTools(cfg, dir) {
           decision: { ...decision, scope: group.scope, bank }, now: Date.now(),
         });
         if (result.action === 'skip') { counts.skipped++; return; }
-        if (result.action === 'delete') {
-          if (!existing) throw new Error('找不到当前作用域中的 observation');
-          await deletePersistedUnit(cfg, dir, existing.msgId);
-          group.existing.splice(group.existing.indexOf(existing), 1);
-          counts.deleted++;
-        } else if (existing) {
-          const saved = await persistExistingUnit(cfg, dir, existing, result.observation);
-          group.existing[group.existing.indexOf(existing)] = saved;
-          counts.updated++;
-        } else {
-          const saved = await persistNewUnit(cfg, dir, result.observation, { enrich: false });
-          group.existing.push(saved.entry);
-          counts.created++;
+        if (existing) {
+          // A human may have edited or deleted the observation while the model was processing it.
+          return withMessageLock(dir, existing.msgId, async () => {
+            const current = readMemory(dir).find(row => row.msgId === existing.msgId && row.bank === bank);
+            if (!current || recordRevision(current) !== recordRevision(existing)) {
+              throw new Error('观察已变化，请重新执行整合');
+            }
+            if (result.action === 'delete') {
+              await deletePersistedUnit(cfg, dir, existing.msgId);
+              group.existing.splice(group.existing.indexOf(existing), 1);
+              counts.deleted++;
+            } else {
+              const saved = await persistExistingUnit(cfg, dir, existing, result.observation);
+              group.existing[group.existing.indexOf(existing)] = saved;
+              counts.updated++;
+            }
+          });
         }
+        if (result.action === 'delete') throw new Error('找不到当前作用域中的 observation');
+        const saved = await persistNewUnit(cfg, dir, result.observation, { enrich: false });
+        group.existing.push(saved.entry);
+        counts.created++;
       };
 
       if (!client.enabled) {

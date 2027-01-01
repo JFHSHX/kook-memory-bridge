@@ -25,6 +25,7 @@ import { AutoConsolidation } from './auto-consolidation.js';
 import { runtime, runtimeQuestion, runtimeReply, version, versionText } from './identity.js';
 import { queryView, viewFields, validateState } from './fact-state.js';
 import { recordRevision } from './reconcile.js';
+import { withMessageLock } from './retain-lock.js';
 
 export const name = 'kook-memory-bridge';
 const output = render => ({ schema: { type: 'object' }, render });
@@ -135,12 +136,22 @@ function buildTools(config = {}) {
   const dir = resolveDataDir(config);
   const cfg = loadConfig(config, dir);
 
-  async function locateLive(args = {}) {
-    const bank = args.bank || 'default';
+  async function withLiveMessage(args, operation) {
     if (!args.id && !args.msgId && !args.query) throw new Error('需要 id、msgId 或 query 之一');
     if (!cacheExists(dir)) await rebuildCache(cfg, dir);
     const { target: cached, msgId } = locateMemory(dir, args);
     if (!msgId) throw new Error('缺少 KOOK 消息 id，请先重建索引');
+    return withMessageLock(dir, msgId, async () => {
+      if (!args.id && !args.msgId && locateMemory(dir, args).msgId !== msgId) {
+        throw new Error('查询结果已变化，请重新确认记忆 ID');
+      }
+      const target = await readLiveMessage(args, cached, msgId);
+      return operation(target, msgId);
+    });
+  }
+
+  async function readLiveMessage(args, cached, msgId) {
+    const bank = args.bank || 'default';
     const remote = await kook.view(cfg, msgId);
     const parsed = parseMemoryMessage(remote.content, resolveKey(cfg));
     const ts = Number(remote.create_at || cached?.ts || Date.now());
@@ -156,7 +167,7 @@ function buildTools(config = {}) {
     if (args.expectedRevision !== undefined && args.expectedRevision !== recordRevision({
       factType: 'world', entities: [], links: [], proofCount: 1, ...target,
     })) throw new Error('频道中的记录已变化，请先预检并同步后重新核对');
-    return { target, msgId };
+    return target;
   }
 
   const status = {
@@ -390,7 +401,7 @@ function buildTools(config = {}) {
       additionalProperties: false,
     },
     output: output((_a, v) => text(v.ok
-      ? `已修改 ${v.id}（KOOK ${v.msgId}），频道与索引均已同步`
+      ? `已修改 ${v.id}（KOOK ${v.msgId}），${v.index_updated ? '频道与索引均已同步' : v.note}`
       : `失败: ${v.error || ''}`)),
     timeoutMs: 30000,
     isConcurrencySafe: false,
@@ -405,44 +416,45 @@ function buildTools(config = {}) {
       if (args.validity && (args.retrieval || Object.keys(args.validity).some(k => !['stateKey','validFrom','validUntil','status'].includes(k)))) throw new Error('时效字段无效或与 retrieval 重复');
       if (raw.length > MAX_TEXT) throw new Error(`kook_edit: 正文 ${raw.length} 字超过 ${MAX_TEXT}`);
       requireChannel(cfg, readState(dir));
-      const { target, msgId } = await locateLive(args);
-      const defended = raw ? defenseApply(cfg, raw) : { text: target.text, hits: [] };
-      const body = defended.text;
-      const changed = body !== target.text;
-      if ((args.retrieval?.stateKey || args.validity?.stateKey) && (target.kind !== 'memory' || target.metadata?.splitTotal > 1 || target.metadata?.chunkTotal > 1)) {
-        throw new Error('stateKey 只适用于未分块的原始事实');
-      }
-      const { status, validUntil, validFrom, stateKey, ...terms } = target.retrieval || {};
-      const metadata = { ...target.metadata, editedAt: Date.now() };
-      if (changed && metadata.observationOrigin === 'reviewed') delete metadata.observationOrigin;
-      if (args.reviewObservation !== undefined) {
-        if (target.kind !== 'observation' || target.sourceMemoryIds?.length || typeof args.reviewObservation !== 'boolean') {
-          throw new Error('只可人工核实没有证据 ID 的观察');
+      return withLiveMessage(args, async (target, msgId) => {
+        const defended = raw ? defenseApply(cfg, raw) : { text: target.text, hits: [] };
+        const body = defended.text;
+        const changed = body !== target.text;
+        if ((args.retrieval?.stateKey || args.validity?.stateKey) && (target.kind !== 'memory' || target.metadata?.splitTotal > 1 || target.metadata?.chunkTotal > 1)) {
+          throw new Error('stateKey 只适用于未分块的原始事实');
         }
-        if (args.reviewObservation) metadata.observationOrigin = 'reviewed';
-        else delete metadata.observationOrigin;
-      }
-      const next = {
-        ...normalizeUnit({
-          ...target, text: body, privateTags: args.privateTags ?? target.privateTags,
-          retrieval: args.retrieval ?? { ...(changed ? {} : terms), ...(args.validity || { status, validUntil, validFrom, stateKey }) },
-          ...(changed ? { entities: target.entities?.filter(e => body.includes(e.name)) } : {}),
-          metadata,
-          tags: args.tags === undefined ? target.tags : normalizeTags(args.tags),
-          mentionedAt: target.mentionedAt || new Date(target.ts || Date.now()).toISOString(),
-        }),
-        id: target.id, msgId, ts: target.ts,
-        date: target.date || dateOf(target.ts), updatedAt: new Date().toISOString(),
-      };
-      await kook.edit(cfg, msgId, formatUnitMessage(next, resolveKey(cfg)));
-      let cacheUpdated = false;
-      let note = '';
-      try {
-        await commitMemory(dir, next);
-        cacheUpdated = true;
-      } catch (error) { note = `KOOK 已修改，缓存更新失败：${error?.message || error}；请运行 kook_rebuild`; }
-      diag(dir, 'edit', { id: target.id, redacted: defended.hits, cacheUpdated });
-      return { ok: true, id: target.id, msgId, index_updated: cacheUpdated, date: next.date, tags: next.tags, note };
+        const { status, validUntil, validFrom, stateKey, ...terms } = target.retrieval || {};
+        const metadata = { ...target.metadata, editedAt: Date.now() };
+        if (changed && metadata.observationOrigin === 'reviewed') delete metadata.observationOrigin;
+        if (args.reviewObservation !== undefined) {
+          if (target.kind !== 'observation' || target.sourceMemoryIds?.length || typeof args.reviewObservation !== 'boolean') {
+            throw new Error('只可人工核实没有证据 ID 的观察');
+          }
+          if (args.reviewObservation) metadata.observationOrigin = 'reviewed';
+          else delete metadata.observationOrigin;
+        }
+        const next = {
+          ...normalizeUnit({
+            ...target, text: body, privateTags: args.privateTags ?? target.privateTags,
+            retrieval: args.retrieval ?? { ...(changed ? {} : terms), ...(args.validity || { status, validUntil, validFrom, stateKey }) },
+            ...(changed ? { entities: target.entities?.filter(e => body.includes(e.name)) } : {}),
+            metadata,
+            tags: args.tags === undefined ? target.tags : normalizeTags(args.tags),
+            mentionedAt: target.mentionedAt || new Date(target.ts || Date.now()).toISOString(),
+          }),
+          id: target.id, msgId, ts: target.ts,
+          date: target.date || dateOf(target.ts), updatedAt: new Date().toISOString(),
+        };
+        await kook.edit(cfg, msgId, formatUnitMessage(next, resolveKey(cfg)));
+        let cacheUpdated = false;
+        let note = '';
+        try {
+          await commitMemory(dir, next);
+          cacheUpdated = true;
+        } catch (error) { note = `KOOK 已修改，缓存更新失败：${error?.message || error}；请运行 kook_rebuild`; }
+        diag(dir, 'edit', { id: target.id, redacted: defended.hits, cacheUpdated });
+        return { ok: true, id: target.id, msgId, index_updated: cacheUpdated, date: next.date, tags: next.tags, note };
+      });
     },
   };
 
@@ -468,27 +480,28 @@ function buildTools(config = {}) {
     isConcurrencySafe: false,
     execute: async args => {
       requireChannel(cfg, readState(dir));
-      const { target, msgId } = await locateLive(args);
-      const backup = args.backup === true ? saveRecovery(dir, resolveKey(cfg), 'memory', target) : undefined;
-      try { await kook.del(cfg, msgId); }
-      catch (error) {
-        const note = String(error?.message || error);
-        diag(dir, 'forget_failed', { id: target?.id, msgId, note });
+      return withLiveMessage(args, async (target, msgId) => {
+        const backup = args.backup === true ? saveRecovery(dir, resolveKey(cfg), 'memory', target) : undefined;
+        try { await kook.del(cfg, msgId); }
+        catch (error) {
+          const note = String(error?.message || error);
+          diag(dir, 'forget_failed', { id: target?.id, msgId, note });
+          return {
+            ok: false, id: target?.id || '', msgId, deleted_in_kook: false, backup,
+            removed_from_index: 0, error: `${note}；KOOK 主库未确认删除，缓存已保留`,
+          };
+        }
+        let removed = 0;
+        let note = '';
+        try {
+          removed = await removeMemory(dir, msgId);
+        } catch (error) { note = `KOOK 已删除，缓存更新失败：${error?.message || error}；请运行 kook_rebuild`; }
+        diag(dir, 'forget', { id: target?.id, msgId, deleted: true, removed });
         return {
-          ok: false, id: target?.id || '', msgId, deleted_in_kook: false, backup,
-          removed_from_index: 0, error: `${note}；KOOK 主库未确认删除，缓存已保留`,
+          ok: true, id: target?.id || msgId, msgId, deleted_in_kook: true,
+          removed_from_index: removed, note, backup, index_updated: !note,
         };
-      }
-      let removed = 0;
-      let note = '';
-      try {
-        removed = await removeMemory(dir, msgId);
-      } catch (error) { note = `KOOK 已删除，缓存更新失败：${error?.message || error}；请运行 kook_rebuild`; }
-      diag(dir, 'forget', { id: target?.id, msgId, deleted: true, removed });
-      return {
-        ok: true, id: target?.id || msgId, msgId, deleted_in_kook: true,
-        removed_from_index: removed, note, backup, index_updated: !note,
-      };
+      });
     },
   };
 
@@ -541,11 +554,12 @@ function buildTools(config = {}) {
         writeState(dir, next);
         return { ok: true, mode: 'card', name: cardName, msgId, edited, pinned: true };
       }
-      const { target, msgId } = await locateLive(args);
-      const targetChannel = channelFor(cfg, target) || channelId;
-      if (args.unpin) await kook.unpin(cfg, targetChannel, msgId);
-      else await kook.pin(cfg, targetChannel, msgId);
-      return { ok: true, mode: 'memory', id: target?.id || '', msgId, unpin: Boolean(args.unpin) };
+      return withLiveMessage(args, async (target, msgId) => {
+        const targetChannel = channelFor(cfg, target) || channelId;
+        if (args.unpin) await kook.unpin(cfg, targetChannel, msgId);
+        else await kook.pin(cfg, targetChannel, msgId);
+        return { ok: true, mode: 'memory', id: target?.id || '', msgId, unpin: Boolean(args.unpin) };
+      });
     },
   };
 

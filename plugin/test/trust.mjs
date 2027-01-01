@@ -167,12 +167,38 @@ try {
 
   const original = await run('rebuild', { dryRun: true });
   const rev = recordRevision(readMemory(dir).find((r) => r.id === saved.id));
-  await run('edit', { id: saved.id, expectedRevision: rev, tags: ['#new'] });
+  // Both clients have the same snapshot. A second read must wait for the first
+  // remote update and its local commit, even when it addresses the message by msgId.
+  const otherTools = __internals.buildTools(cfg);
+  const other = (name, args) => otherTools.find((t) => t.name === 'kook_' + name).execute(args);
+  const attempts = await Promise.allSettled([
+    run('edit', { id: saved.id, expectedRevision: rev, tags: ['#new'] }),
+    other('edit', { msgId: saved.id, expectedRevision: rev, text: '覆盖更新' }),
+    other('forget', { msgId: saved.id, expectedRevision: rev }),
+  ]);
+  assert.equal(attempts[0].value?.index_updated, true);
+  for (const attempt of attempts.slice(1)) {
+    assert.equal(attempt.status, 'rejected');
+    assert.match(attempt.reason.message, /已变化/);
+  }
   const retagged = readMemory(dir).find((r) => r.id === saved.id);
+  assert.deepEqual(retagged.tags, ['#new']);
   assert.deepEqual(retagged.privateTags, ['#project/银杉']);
   assert.deepEqual(retagged.retrieval.keywords, ['sqlite']);
   await assert.rejects(run('forget', { id: saved.id, expectedRevision: rev }), /已变化/);
-  await run('edit', { id: saved.id, text: '银杉使用 PostgreSQL' });
+  await Promise.all([
+    run('edit', { id: saved.id, text: '银杉使用 PostgreSQL' }),
+    other('edit', { msgId: saved.id, tags: ['#merged'] }),
+  ]);
+  const merged = readMemory(dir).find((r) => r.id === saved.id);
+  assert.equal(merged.text, '银杉使用 PostgreSQL');
+  assert.deepEqual(merged.tags, ['#merged']);
+  assert.equal((await run('rebuild', { dryRun: true })).diff.unchanged, 2);
+  assert.equal(
+    fs.readdirSync(dir).some((file) => file.startsWith('message-')),
+    false,
+  );
+  console.log('✓ 同一记忆的并发编辑与删除拒绝过期版本，未指定版本时保留独立字段');
   assert.equal(readMemory(dir).find((r) => r.id === saved.id).retrieval.stateKey, 'atlas/database');
   await assert.rejects(run('rebuild', { expectedPreview: original.previewId }), /重新预检/);
   const edited = readMemory(dir);

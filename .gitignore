@@ -6,6 +6,7 @@ node_modules/
 **/state.json
 **/retain.lock/
 **/index.lock/
+**/message-*.lock/
 **/recovery/
 **/studio-admin.token
 **/diag.jsonl

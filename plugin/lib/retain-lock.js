@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 // 同一个 index.jsonl 的提交串行化。不同数据目录和模型抽取互不阻塞。
@@ -51,3 +51,10 @@ async function withDirectoryLock(dir, filename, task, timeoutMs = 120000) {
 // A retain request may acquire the shorter commit lock, never the reverse.
 export const withRetainLock = (dir, task, timeout) => withDirectoryLock(dir, 'retain.lock', task, timeout);
 export const withIndexLock = (dir, task) => withDirectoryLock(dir, 'index.lock', task);
+
+// Resolve aliases to the channel message ID first. Keep the read, revision check,
+// remote write and local commit together, without blocking unrelated messages.
+export function withMessageLock(dir, msgId, task) {
+  const id = createHash('sha256').update(String(msgId)).digest('hex');
+  return withDirectoryLock(dir, 'message-' + id + '.lock', task, 25000);
+}
