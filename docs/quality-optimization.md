@@ -80,7 +80,7 @@
 - [x] 根仓库测试与 `git diff --check`。
 - [x] 真实 KOOK 自动整合验证：前两次模型分别返回空 decisions、伪造 fact id，均拒绝写入并保留 `pending=2`；有界纠正后第三次成功，`pending=0`、`deleted=0`、`updated=0`，raw facts 未改动。
 - [x] 本次真实运行同时处理既有未覆盖事实，创建 27 条 observations、跳过 12 条；两条新进展原始事实仍保留。
-- [x] 直接加载部署目录执行真实钩子：低价值“继续”得到 `count=0`；有效项目事实得到 `count=1`、`degraded=null`、`linkPruned=7`，KOOK 记忆 id 为 `f0dfacc5-281b-4795-aed8-010049f34cb3`，自动整合 `pending=1`，低于阈值未误调用 LLM。
+- [x] 直接加载部署目录执行真实钩子：低价值“继续”得到 `count=0`；有效项目事实得到 `count=1`、`degraded=null`、`linkPruned=7`，自动整合 `pending=1`，低于阈值未误调用 LLM。
 
 ### Q5：自动注入相关性、同源去重与受控标签（已完成实现）
 
