@@ -1,10 +1,10 @@
 # KOOK 关键词记忆与标签升级交接
 
-2027-01-01，基于本地降噪版 `be40329`。适用于仓库根目录的 CLI、`plugin/` 下的 DSH、MCP 和 HTTP 实现。旧 `src/` 兼容入口未接入这套检索。未发布、未部署，未改写现有频道。
+关键词和标签功能已包含在 `v0.5.2` 源码中。适用于仓库根目录的 CLI、`plugin/` 下的 DSH、MCP 和 HTTP 实现。旧 `src/` 兼容入口未接入这套检索。写入修正见[交接说明](handoff.md)。
 
 ## 安装与回退
 
-1. 使用完整源码包时，解压到新目录，保留原有 `~/.dsh/kook-memory` 或 `KOOK_MEMORY_HOME`。不要用示例配置覆盖现有密钥、盐或频道。已有 Git 工作区也可用补丁，选择与当前源码相符的一份。
+1. 使用完整源码包时，解压到新目录，保留原有 `~/.dsh/kook-memory` 或 `KOOK_MEMORY_HOME`。不要用示例配置覆盖现有密钥、盐或频道。使用当前源码时无需再叠加历史补丁。
 2. 在源码目录运行 `npm test` 和 `npm run test:relevance`。需要 Node.js 20 或更新版本。已有索引时，下面的三条 CLI 命令只读本地。`tags` 会显示私有名称，避免公开粘贴输出。
 3. 将启动路径切到新代码并重启对应的 DSH、MCP 或 HTTP 进程。旧记忆立即可以按正文检索，补全为可选操作。当前设备若没有索引，先用原密钥、原频道及有读取权限的机器人执行 `node cli.js rebuild --dry-run`，核对数量后执行 `node cli.js rebuild`。
 4. 需停用查询侧模型时，把 `queryPlanner` 设为 `off`，把 `llmRerank` 设为 `false`。需完全回退时切回旧代码并重启。旧代码能读取原有正文，但修改新格式的记录可能丢失新增字段。
@@ -13,18 +13,6 @@
 node cli.js explain "我之前为什么不用向量检索了？" default
 node cli.js tags default
 node cli.js enrich default --limit 5
-```
-
-补丁使用示例，先确认当前目录没有待保存的冲突修改，路径替换为本机文件位置。
-
-```bash
-# 旧降噪版 be40329
-git apply --check ../kook-memory-bridge-keywords-incremental.patch
-git apply ../kook-memory-bridge-keywords-incremental.patch
-
-# 原始 v0.5.0 b25ceb0 单独使用以下两行
-git apply --check ../kook-memory-bridge-keywords-from-v0.5.0.patch
-git apply ../kook-memory-bridge-keywords-from-v0.5.0.patch
 ```
 
 ## 配置与调用成本

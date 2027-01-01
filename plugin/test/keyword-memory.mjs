@@ -91,9 +91,15 @@ const parsed = parseMemoryMessage(wire, key).unit;
 assert.deepEqual(parsed.privateTags, ['#project/银杉']);
 assert.deepEqual(parsed.retrieval, { keywords: ['银杉'], aliases: { 银杉: ['小树'] },
   topics: ['#project/atlas', '#topic/embedding/性能'], purpose: 'decision' });
-const huge = fitUnitToKook({ ...fact, text: '银杉'.repeat(320), retrieval: {
+const withHints = { ...fact, text: '银杉'.repeat(320), retrieval: {
   ...fact.retrieval, validUntil: '2028-01-01T00:00:00Z', aliases: { 银杉: ['壹'.repeat(32), '贰'.repeat(32), '叁'.repeat(32)] },
-} }, key);
+} };
+// 3925 字符现在可原样发送，扩大正文后才应该精简提示。
+assert.ok(formatUnitMessage(withHints, key).length > 3900);
+assert.deepEqual(fitUnitToKook(withHints, key).retrieval.aliases, withHints.retrieval.aliases);
+const oversized = { ...withHints, text: '银杉'.repeat(345) };
+assert.throws(() => formatUnitMessage(oversized, key), /安全传输预算/);
+const huge = fitUnitToKook(oversized, key);
 assert.equal(huge.metadata.hintsPruned, true);
 assert.ok(huge.retrieval.validUntil);
 assert.deepEqual(huge.privateTags, fact.privateTags);

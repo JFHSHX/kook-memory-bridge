@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { readMemory, diag } from './core.js';
-import { normalizeFactText } from './capture-quality.js';
+import { factScope, normalizeFactText } from './capture-quality.js';
 import { createEmbeddingProvider, embedWithCache, cosineSimilarity } from './embeddings.js';
 
 export const RETAIN_DEDUP_MODES = ['off', 'block', 'reinforce'];
@@ -13,8 +13,8 @@ const MIN_NEAR_TEXT_LENGTH = 6;
 /**
  * retainDedup 三态（默认 off 保持现有行为）：
  * - off：不检查，跨文档重复继续写入（交给 consolidation 强化证据的现有语义不变）。
- * - block：跳过与现有 raw fact 精确/近似重复的新增，返回已有 id（堵新增）。
- * - reinforce：仍写入以保留证据链，但在新记忆 metadata 标记 duplicateOf/duplicateMatch。
+ * - block：只跳过同一作用域内的精确重复。近似匹配仅作提示。
+ * - reinforce：精确重复仍写入，在新记忆 metadata 标记 duplicateOf/duplicateMatch。
  * KOOK 频道是唯一事实源；本模块只拦“新增”，绝不修改或删除已有记忆（raw facts 不可变）。
  */
 export function resolveRetainDedupMode(cfg = {}) {
@@ -35,13 +35,9 @@ export function resolveRetainDedupNearThreshold(cfg = {}) {
   return value;
 }
 
-const dedupKey = entry => `${entry.bank || 'default'}\0${entry.factType || 'world'}\0${normalizeFactText(entry.text)}`;
-const timesCompatible = (a, b) => (a.occurredStart || '') === (b.occurredStart || '') && (a.occurredEnd || '') === (b.occurredEnd || '');
-
 /**
  * 为一次 retainDocument 调用创建重复检查器。
- * - 精确匹配：规范化（NFKC、大小写、空白、首尾标点）后同 bank + factType 文本相同，
- *   且 occurredStart/End 兼容（与自动抓取幂等键同语义；mentionedAt 默认 now，不参与比较）。
+ * - 精确匹配：同一 factScope 内规范化文本相同，默认的 mentionedAt 不参与比较。
  * - 近似匹配：仅当 embedding 已配置（与语义链接同门槛）时计算余弦相似度 ≥ 阈值；
  *   任何 embedding 失败都 fail-open（只放弃近似匹配，不阻断写入，diag 记录）。
  * - 池只含 kind=memory 的 raw facts：observation/mental_model/directive 永不参与去重；
@@ -54,14 +50,17 @@ export function createRetainDedupChecker(cfg = {}, dir, { nearThreshold } = {}) 
   const embeddingConfigured = (cfg.embeddingProvider || 'none') !== 'none';
   let provider = null;
   let providerBroken = false;
-  const all = readMemory(dir).filter(e => e.kind === 'memory');
-  const exact = new Map();
-  const indexEntry = entry => {
-    const key = dedupKey(entry);
-    if (!exact.has(key)) exact.set(key, []);
-    exact.get(key).push(entry);
+  const scopes = new Map();
+  const adopt = entry => {
+    if (!entry) return;
+    const scope = factScope(entry);
+    if (!scope) return;
+    if (!scopes.has(scope)) scopes.set(scope, new Map());
+    const facts = scopes.get(scope);
+    const text = normalizeFactText(entry.text);
+    if (text && !facts.has(text)) facts.set(text, entry);
   };
-  for (const entry of all) indexEntry(entry);
+  for (const entry of readMemory(dir)) adopt(entry);
 
   const getProvider = () => {
     if (!embeddingConfigured || providerBroken) return null;
@@ -77,16 +76,16 @@ export function createRetainDedupChecker(cfg = {}, dir, { nearThreshold } = {}) 
   };
 
   const check = async unit => {
-    const candidates = (exact.get(dedupKey(unit)) || []).filter(entry => timesCompatible(entry, unit));
-    if (candidates.length) return { entry: candidates[0], kind: 'exact', score: null };
+    const facts = scopes.get(factScope(unit));
+    if (!facts) return null;
+    const text = normalizeFactText(unit.text);
+    const exact = facts.get(text);
+    if (exact) return { entry: exact, kind: 'exact', score: null };
     const activeProvider = getProvider();
     if (!activeProvider) return null;
-    if (normalizeFactText(unit?.text).length < MIN_NEAR_TEXT_LENGTH) return null;
+    if (text.length < MIN_NEAR_TEXT_LENGTH) return null;
     try {
-      const pool = all.filter(entry => (entry.bank || 'default') === (unit.bank || 'default')
-        && (entry.factType || 'world') === (unit.factType || 'world')
-        && timesCompatible(entry, unit)
-        && normalizeFactText(entry.text).length >= MIN_NEAR_TEXT_LENGTH);
+      const pool = [...facts.values()].filter(entry => normalizeFactText(entry.text).length >= MIN_NEAR_TEXT_LENGTH);
       if (!pool.length) return null;
       const vectors = await embedWithCache([...pool, unit], activeProvider, path.join(dir, 'vectors.json'), { skipContentSafety: true });
       const query = vectors.at(-1);
@@ -104,12 +103,6 @@ export function createRetainDedupChecker(cfg = {}, dir, { nearThreshold } = {}) 
       diag(dir, 'retain_dedup_near_error', { message: String(error?.message || error) });
       return null;
     }
-  };
-
-  const adopt = entry => {
-    if (!entry) return;
-    all.push(entry);
-    indexEntry(entry);
   };
 
   return { mode, enabled: true, threshold, check, adopt };

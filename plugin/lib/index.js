@@ -204,7 +204,7 @@ function buildTools(config = {}) {
 
   const retain = {
     name: 'kook_retain',
-    description: '写入一条 KOOK 加密记忆：日期与标签明文显示，正文 AES-256-GCM 加密后入频道，明文写入本地索引。禁止写入密钥。开启 retainDedup 时，命中已有记忆会跳过并返回已有 id（block）或写入并标记 duplicateOf（reinforce）；更正旧记忆请用 kook_edit。',
+    description: '写入一条 KOOK 加密记忆。日期与公开标签明文显示，正文 AES-256-GCM 加密后入频道，明文写入本地索引。禁止写入密钥。retainDedup 仅对同一范围的精确重复执行跳过（block）或写入并标记 duplicateOf（reinforce）。相似候选仅作提示。修改原记录请用 kook_edit。',
     parameters: {
       type: 'object',
       properties: {
@@ -717,7 +717,7 @@ export function apply(ctx, config = {}) {
   try {
     const dedupMode = resolveRetainDedupMode(effectiveConfig);
     if (dedupMode !== 'off') {
-      policyText = `${POLICY}\n- retainDedup=${dedupMode} 已启用：kook_retain 命中已有记忆时${dedupMode === 'block' ? '会跳过并返回已有 id（更正旧记忆请改用 kook_edit）' : '仍会写入并标记 duplicateOf 以保留证据链'}。`;
+      policyText = `${POLICY}\n- 已启用 retainDedup=${dedupMode}。kook_retain 在同一范围内精确重复时${dedupMode === 'block' ? '会跳过并返回已有 id（修改原记录请用 kook_edit）' : '仍会写入并标记 duplicateOf 以保留证据链'}。近似命中仅作提示。`;
     }
   } catch { /* 配置无效时策略文本保持默认；retain 调用路径会显式报错 */ }
   const mount = sctx => {
@@ -796,7 +796,7 @@ export function apply(ctx, config = {}) {
       session.capturedConversation = conversationText;
       delete session.capturingConversation;
       pendingCapture = null;
-      notifyAutoConsolidation(config, result.count);
+      notifyAutoConsolidation(config, result.count, result.bank);
       diag(dir, 'auto_capture', { sid, count: result.count, documentId: result.documentId, degraded: result.degraded, embeddingFallback: result.embeddingFallback, duplicates: result.duplicates?.length || 0, quality: result.quality });
     } catch (error) {
       if (pendingCapture?.session.capturingConversation === pendingCapture.conversationText) delete pendingCapture.session.capturingConversation;

@@ -100,7 +100,15 @@ dsh plugin --profile web add ~/.dsh/dsh-go/plugins/kook-memory-bridge
 
 设置 `autoStartRuntime=true` 后，DSH 启动会自动启动完整 KOOK 运行时（Mental Model 调度、Knowledge Pages 与可选自动整合），引擎停止时自动清理；无需再手动运行 standalone daemon。
 
-自动抓取会保守过滤续聊词和独立重启状态，空抽取结果直接跳过，并对同文档、同事发时间的完全重复做幂等处理；跨文档同文、版本号、实体和否定变化不会激进合并。按真实 KOOK 4000 字符边界设置 3980 安全预算（2026-12-19 实测复核：4000 字符通过、4012 拒绝，code=40000 内容长度过长）；超限时先按 temporal→entity→semantic 顺序裁剪可重建弱链接（正文与因果边保留），正文仍超预算时把记忆拆成多条各自低于预算的子记忆逐条上传（同文档，metadata.splitIndex/splitTotal 标记，按序拼接可还原；observations、documents 与 mental model 等单条语义的写入仍严格报错）。
+自动抓取会过滤续聊词和独立重启状态。对同一份输入，空抽取结果直接跳过，重复事实只在范围和事件时间一致时过滤。自动整合按事实所属的 `bank` 记账。
+
+### 去重与长文重试
+
+`retainDedup` 默认 `off`，保留跨文档的独立证据。`block` 跳过同一范围内规范化后完全相同的有效事实，`reinforce` 仍写入并在密文内标记 `metadata.duplicateOf`。比较范围包括库、事实类型、发生时间、公开与私有标签、实体、上下文、检索提示和显式关系。失效事实不会拦下重新启用的同文事实。
+
+`embeddingProvider=none` 时去重只使用本地规则。启用向量且开启去重时，达到 `retainDedupNearThreshold`（默认 0.93）的近似命中只在 `similar` 里提示，仍保留数字、版本和否定等变化。若要修改原记录，使用 `kook_edit`。
+
+每条加密消息连同明文头最多 3980 字符。超限时可裁剪程序生成的时间、实体和语义链接，保留显式关系与因果边。正文仍过长只拆分普通记忆。单条观察、文档记录和心智模型超限会报错。长文重试请沿用相同的 `documentId`、正文和参数。`count` 与 `ids` 只统计新写入，`reusedIds` 列出已确认的分块或分片。详见[升级、重试与回退](docs/handoff.md)。
 
 `autoConsolidate=true` 可开启按需自动整合（默认关闭），复用 `kook_consolidate` 且不改写 raw facts；阈值、最小间隔和退避分别由 `autoConsolidateThreshold`（10）、`autoConsolidateIntervalMs`（21600000）、`autoConsolidateBackoffMs`（60000）与 `autoConsolidateMaxBackoffMs`（3600000）控制。状态写入 `auto-consolidation-state.json`，失败不影响 retain/recall。
 
@@ -149,6 +157,7 @@ MCP 支持 `initialize`、`ping`、`tools/list`、`tools/call`，直接复用同
 
 ```bash
 npm test                 # 根 mock e2e + CLI + 插件全部测试
+npm run test:retain      # 去重、断点续写、回执丢失与并发
 cd plugin && npm test   # 单元、公式、闭环、MCP、KOOK mock
 ```
 

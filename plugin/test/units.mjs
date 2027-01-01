@@ -75,6 +75,13 @@ console.log('✓ KOOK 4000 字符边界下保留正文/因果边，裁剪弱链�
   assert.ok(formatUnitMessage(pruned.units[0], key).length <= KOOK_UNIT_MESSAGE_LIMIT);
 }
 const splitKey = Buffer.from('44'.repeat(32), 'hex');
+// 固定发布目标。用完整的 3 字节组填充，避免依赖某个版本的 metadata 长度。
+assert.equal(KOOK_UNIT_MESSAGE_LIMIT, 3980);
+const edge = { text: 'x', tags: ['#aaaa'] };
+const padding = (3980 - formatUnitMessage(edge, splitKey).length) * 3 / 4;
+edge.text += 'x'.repeat(padding);
+assert.equal(formatUnitMessage(edge, splitKey).length, 3980);
+assert.throws(() => formatUnitMessage({ ...edge, text: edge.text + 'xxx' }, splitKey), /安全传输预算 3980/);
 const longText = '用于验证超预算切分的长文本。'.repeat(220) + '🐉末尾代理对不能裂。';
 const splittable = normalizeUnit({
   documentId: 'doc-split',

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   requireChannel, readState, resolveKey, formatUnitMessage, kook, channelFor, cacheExists, rebuildCache,
@@ -9,7 +10,8 @@ import { prepareDocument, chunkText, contentHash } from './documents.js';
 import { createLLMClient, extractFacts } from './llm.js';
 import { createEmbeddingProvider, embedWithCache, cosineSimilarity } from './embeddings.js';
 import { filterAutoCaptureUnits } from './capture-quality.js';
-import { createRetainDedupChecker } from './retain-dedup.js';
+import { createRetainDedupChecker, resolveRetainDedupMode, resolveRetainDedupNearThreshold } from './retain-dedup.js';
+import { withRetainLock } from './retain-lock.js';
 
 const entityNames = unit => new Set((unit.entities || []).map(e => e.canonical || String(e.name || e).toLocaleLowerCase()));
 
@@ -55,26 +57,107 @@ export async function enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding = f
   return normalizeUnit({ ...unit, links, metadata: { ...unit.metadata, ...(embeddingFallback ? { embeddingFallback } : {}), ...(embeddingSkipped ? { embeddingSkipped } : {}) } });
 }
 
-export async function persistNewUnit(cfg, dir, input, { enrich = true, bestEffortEmbedding = false, allowSplit = false } = {}) {
-  const unit = enrich ? await enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding }) : normalizeUnit(input);
-  const channelId = channelFor(cfg, unit) || requireChannel(cfg, readState(dir));
+// 排除隐式当前时间以及后续自动补出的链接。位置、标签、提示和显式关系都参与请求标识。
+function requestHash(unit, mentionedAt, chunkCount) {
+  return contentHash(JSON.stringify({ ...unit, eventDate: null, mentionedAt: mentionedAt || null, chunkCount }));
+}
+
+function savedParts(dir, parts, reuseComplete, pendingRequest) {
+  const { splitRequest } = parts[0].metadata;
+  const saved = new Map();
+  if (parts.length < 2 || !splitRequest) return saved;
+  let batchTime;
+  for (const row of readMemory(dir)) {
+    const meta = row.metadata;
+    if (meta?.splitRequest !== splitRequest || meta.splitTotal !== parts.length || meta.editedAt) continue;
+    const index = meta.splitIndex;
+    if (!row.msgId || row.text !== parts[index]?.text) continue;
+    // off 允许再次记录一份相同正文。续写时不能混用前一批的尾片。
+    if (batchTime !== row.mentionedAt) saved.clear();
+    batchTime = row.mentionedAt;
+    saved.set(index, row);
+  }
+  if (saved.size === parts.length && !reuseComplete && pendingRequest !== splitRequest) saved.clear();
+  return saved;
+}
+
+const pendingFile = dir => path.join(dir, 'retain.pending');
+
+// 在 retain 锁内调用。历史核对失败时保留标记，避免尚未核对就再次发送。
+async function ensureRetainIndex(cfg, dir) {
+  const pending = fs.existsSync(pendingFile(dir));
+  if (pending || !cacheExists(dir)) await rebuildCache(cfg, dir);
+  if (!pending) return;
+  const request = fs.readFileSync(pendingFile(dir), 'utf8');
+  fs.unlinkSync(pendingFile(dir));
+  return request;
+}
+
+export async function persistNewUnit(cfg, dir, input, {
+  enrich = true, bestEffortEmbedding = false, allowSplit = false, reuseComplete = false, mentionedAt, pendingRequest,
+} = {}) {
+  const source = normalizeUnit(input);
+  const protectedLinks = source.links.length;
+  if (protectedLinks) source.metadata.explicitLinks = protectedLinks;
+  const channelId = channelFor(cfg, source) || requireChannel(cfg, readState(dir));
   const key = resolveKey(cfg);
-  const { units, linkPruned = 0 } = fitOrSplitUnit(unit, key, { allowSplit });
+  // 先只用稳定的输入预检。分片不带自动链接，重试时缓存增长或模型降级都不能改变边界。
+  let plan = fitOrSplitUnit(source, key, {
+    allowSplit, protectedLinks, splitRequest: allowSplit ? requestHash(source, mentionedAt) : undefined,
+  });
+  if (enrich && plan.units.length === 1) {
+    const linked = await enrichUnitLinks(cfg, dir, source, { bestEffortEmbedding });
+    try { plan = fitOrSplitUnit(linked, key, { protectedLinks }); }
+    catch (error) {
+      if (!/安全传输预算/.test(error.message)) throw error;
+      // 连裁剪计数本身都放不下时，沿用已经通过预算检查的原始记录。
+      plan.linkPruned = linked.links.length - protectedLinks;
+    }
+  }
+  const { units, linkPruned = 0 } = plan;
+  const saved = savedParts(dir, units, reuseComplete, pendingRequest);
+  const originalTime = saved.values().next().value?.mentionedAt;
+  const reusedIds = [];
   let note = '';
   if (linkPruned) note = `为符合 KOOK 传输预算，已裁剪 ${linkPruned} 条可重建弱链接`;
+  if (units.some(part => part.metadata.hintsPruned)) note = [note, '为符合 KOOK 传输预算，已精简检索提示'].filter(Boolean).join('；');
   if (units.length > 1) note = [note, `正文超出传输预算，已切分为 ${units.length} 条子记忆（同文档，metadata.splitIndex/splitTotal 标记，按序拼接可还原）`].filter(Boolean).join('；');
   const entries = [];
-  for (const part of units) {
-    const sent = await kook.send(cfg, channelId, formatUnitMessage(part, key));
+  const resumable = units.length > 1 || source.metadata.chunkRequest;
+  for (const [index, item] of units.entries()) {
+    if (saved.has(index)) {
+      reusedIds.push(saved.get(index).msgId);
+      continue;
+    }
+    const part = originalTime ? normalizeUnit({ ...item, mentionedAt: originalTime }) : item;
+    const wire = formatUnitMessage(part, key);
+    // 仅记录请求摘要。服务端成功而响应丢失时，下次提交先从 KOOK 核对。
+    if (resumable) fs.writeFileSync(pendingFile(dir), part.metadata.splitRequest || part.metadata.chunkRequest, { mode: 0o600 });
+    let sent;
+    try {
+      sent = await kook.send(cfg, channelId, wire);
+      if (!sent?.msg_id) throw new Error('KOOK 未返回消息 id');
+    } catch (cause) {
+      if (units.length === 1) throw cause;
+      const completedIds = [...reusedIds, ...entries.map(e => e.msgId)];
+      const message = `${cause.message}。分片 ${index + 1}/${units.length} 未确认，已确认 id [${completedIds.join(', ')}]，请用相同参数重试`;
+      throw Object.assign(new Error(message, { cause }), { completedIds, nextSplitIndex: index });
+    }
     const ts = Number(sent.msg_timestamp) || Date.now();
-    entries.push({
+    const entry = {
       ...part, id: String(sent.msg_id), msgId: String(sent.msg_id), ts,
       date: dateOf(part.mentionedAt || ts), createdAt: new Date(ts).toISOString(),
-    });
+    };
+    entries.push(entry);
+    try {
+      appendMemory(dir, entry);
+      if (resumable) fs.unlinkSync(pendingFile(dir));
+    } catch (error) {
+      if (resumable) throw new Error(`KOOK 已写入 ${entry.msgId}，本地登记失败，请用相同参数重试`, { cause: error });
+      note = [note, `KOOK 已写入，缓存待重建：${error.message}`].filter(Boolean).join('；');
+    }
   }
-  try { for (const entry of entries) appendMemory(dir, entry); }
-  catch (error) { note = [note, `KOOK 已写入，缓存待重建：${error?.message || error}`].filter(Boolean).join('；'); }
-  return { entry: entries[0], entries, note };
+  return { entry: saved.get(0) || entries[0], entries, reusedIds, note, linkPruned };
 }
 
 export async function persistExistingUnit(cfg, dir, previous, input) {
@@ -99,16 +182,29 @@ export async function deletePersistedUnit(cfg, dir, msgId) {
 }
 
 export async function retainDocument(cfg, dir, args = {}) {
-  // 无效 retainDedup 配置在这里 fail-fast，避免先做 LLM 抽取再报错。
-  const dedup = createRetainDedupChecker(cfg, dir);
-  // 缓存丢失后先从 KOOK 重建，避免 recall 把新文件当作完整索引。
-  if (!cacheExists(dir)) await rebuildCache(cfg, dir);
+  // 无效配置在任何请求前拒绝。只有重建与提交需要串行，模型抽取在锁外完成。
+  const mode = resolveRetainDedupMode(cfg);
+  resolveRetainDedupNearThreshold(cfg);
+  const coldRequest = !cacheExists(dir) ? await withRetainLock(dir, () => ensureRetainIndex(cfg, dir)) : undefined;
+  // 保留字段只允许由当前写入流程生成。
+  const metadata = { ...args.metadata };
+  for (const field of ['chunkRequest', 'chunkTotal', 'splitRequest', 'splitTotal', 'splitIndex', 'explicitLinks']) delete metadata[field];
+  args = { ...args, metadata };
+  const batch = await prepareRetain(cfg, dir, args, mode);
+  return withRetainLock(dir, async () => {
+    batch.pendingRequest = (await ensureRetainIndex(cfg, dir)) ?? coldRequest;
+    return commitRetain(cfg, dir, args, batch);
+  });
+}
+
+async function prepareRetain(cfg, dir, args, dedupMode) {
   const bank = args.bank || 'default';
   const bankConfig = resolveBankConfig(readMemory(dir), bank);
   const defended = defenseApply(cfg, args.text || '');
   const requestedMode = args.mode || bankConfig.retainExtractionMode;
+  const single = args.factType === 'observation' || (args.kind && args.kind !== 'memory');
   const prepared = prepareDocument(defended.text, {
-    documentId: args.documentId, mode: requestedMode,
+    documentId: args.documentId, mode: single ? 'verbatim' : requestedMode,
     // 提取输入上限，chunks 写入还需按实际密文长度预检。
     chunkSize: Math.min(1200, Number(args.chunkSize || bankConfig.retainChunkSize) || 1200),
     overlap: args.overlap ?? 120,
@@ -120,36 +216,40 @@ export async function retainDocument(cfg, dir, args = {}) {
   const notes = defended.hits.length ? [`Defense 已脱敏：${defended.hits.join(', ')}`] : [];
   let units = [];
   const autoCaptureQuality = args.autoCaptureFallback ? { extracted: 0, empty: 0, lowValue: 0, duplicates: 0, persisted: 0, linkPruned: 0 } : null;
-  const makeUnit = (chunk, extra = {}) => {
+  const makeUnit = (chunk, extra = {}, chunkTotal = 1) => {
     const factType = args.factType || 'world';
     const autoTag = factType === 'experience' ? '#exp' : factType === 'observation' ? '#observation' : factType === 'opinion' ? '#opinion' : '#fact';
-    return normalizeUnit({
+    const unit = normalizeUnit({
       ...args, bank, kind: args.kind || (factType === 'observation' ? 'observation' : 'memory'),
       factType, text: chunk.text,
       documentId: prepared.documentId, chunkId: chunk.id,
       contentHash: prepared.contentHash, mentionedAt,
       tags: [...new Set([...(args.tags || ['#fact']), autoTag])],
-      metadata: { ...(args.metadata || {}), mode: actualMode, chunkIndex: chunk.index },
       ...extra,
+      metadata: {
+        ...args.metadata, mode: actualMode, chunkIndex: chunk.index,
+        ...(chunkTotal > 1 ? { chunkTotal } : {}), ...extra.metadata,
+      },
     });
+    if (chunkTotal > 1 && (args.documentId || autoCaptureQuality || dedupMode === 'block')) {
+      // 兼容 v0.5.2 已写入的 chunkRequest，块总数在旧版也单独参与哈希。
+      const metadata = { ...unit.metadata };
+      delete metadata.chunkTotal;
+      unit.metadata.chunkRequest = requestHash({ ...unit, metadata }, args.mentionedAt, chunkTotal);
+    }
+    return unit;
   };
 
   const fitChunks = () => {
+    if (single) return prepared.chunks.map(chunk => makeUnit(chunk));
     const key = resolveKey(cfg);
     let chunks = prepared.chunks;
     for (;;) {
-      const batch = chunks.map(chunk => makeUnit(chunk));
-      if (args.documentId && !autoCaptureQuality && batch.length > 1) {
-        for (const unit of batch) {
-          // 只为有明确文档 ID 的多块写入保留幂等标识，单条重复事实仍可强化证据。
-          unit.metadata.chunkRequest = contentHash(JSON.stringify({
-            ...unit, eventDate: null, mentionedAt: args.mentionedAt || null, chunkCount: batch.length,
-          }));
-        }
-      }
+      const batch = chunks.map(chunk => makeUnit(chunk, {}, chunks.length));
       try {
         for (const unit of batch) {
-          formatUnitMessage({ ...unit, metadata: { ...unit.metadata, linkPruned: 99 } }, key);
+          const explicit = unit.links.length ? { explicitLinks: unit.links.length } : {};
+          formatUnitMessage({ ...unit, metadata: { ...unit.metadata, ...explicit, linkPruned: 99 } }, key);
         }
         return batch;
       } catch (error) {
@@ -188,7 +288,7 @@ export async function retainDocument(cfg, dir, args = {}) {
           const reason = /HTTP 422|content safety/i.test(String(error?.message || error)) ? 'content-safety' : 'extraction-error';
           degraded = reason;
           notes.push(`${chunk.id} 自动抽取不可用（${reason}），已按脱敏原文保留`);
-          units.push(makeUnit(chunk, { metadata: { mode: actualMode, extractionFallback: reason } }));
+          units.push(makeUnit(chunk, { metadata: { extractionFallback: reason } }, prepared.chunks.length));
           continue;
         }
         if (autoCaptureQuality) autoCaptureQuality.extracted += facts.length;
@@ -199,17 +299,24 @@ export async function retainDocument(cfg, dir, args = {}) {
             continue;
           }
           notes.push(`${chunk.id} 未抽得事实，已按原文保留`);
-          units.push(makeUnit(chunk, { metadata: { mode: actualMode, extractionFallback: 'empty-llm-result' } }));
+          units.push(makeUnit(chunk, { metadata: { extractionFallback: 'empty-llm-result' } }, prepared.chunks.length));
         } else {
           for (const fact of facts) {
             const clean = defenseApply(cfg, fact.text);
-            units.push(normalizeUnit({ ...fact, text: clean.text }));
+            units.push(normalizeUnit({ ...fact, text: clean.text, links: [...(args.links || []), ...fact.links] }));
           }
         }
       }
     }
   }
 
+  return { bank, prepared, requestedMode, actualMode, degraded, notes, units, autoCaptureQuality };
+}
+
+async function commitRetain(cfg, dir, args, batch) {
+  const { bank, prepared, requestedMode, actualMode, notes, autoCaptureQuality } = batch;
+  let { degraded, units } = batch;
+  const dedup = createRetainDedupChecker(cfg, dir);
   if (autoCaptureQuality) {
     const filtered = filterAutoCaptureUnits(units, readMemory(dir));
     units = filtered.units;
@@ -222,10 +329,11 @@ export async function retainDocument(cfg, dir, args = {}) {
   // 检查与持久化交织进行：每写入一条立即 adopt 进检查器池，
   // 批内重复（含 LLM 一次抽出的相同事实）因此能命中真实 id。
   const duplicates = [];
+  const similar = [];
   const persisted = [];
   const reusedIds = [];
   const previous = new Map();
-  if (args.documentId && actualMode === 'chunks' && !autoCaptureQuality && units.length > 1) {
+  if (units.some(unit => unit.metadata.chunkRequest)) {
     for (const row of readMemory(dir)) {
       if (row.bank === bank && row.documentId === prepared.documentId && row.contentHash === prepared.contentHash
           && row.metadata?.chunkRequest && !row.metadata.editedAt) previous.set(row.metadata.chunkRequest, row);
@@ -240,14 +348,16 @@ export async function retainDocument(cfg, dir, args = {}) {
     let target = unit;
     if (dedup.enabled) {
       const match = await dedup.check(unit);
-      if (match) {
+      if (match?.kind === 'near') {
+        similar.push({ matchedId: match.entry.id || match.entry.msgId, score: Number(match.score.toFixed(4)) });
+      } else if (match?.kind === 'exact') {
         const matchedId = String(match.entry.id ?? match.entry.msgId ?? '');
         duplicates.push({
           text: unit.text,
           matchedId,
           matchedMsgId: match.entry.msgId ?? null,
           match: match.kind,
-          score: match.score == null ? null : Number(match.score.toFixed(4)),
+          score: null,
           action: dedup.mode === 'block' ? 'skipped' : 'marked',
         });
         if (dedup.mode === 'block') continue;
@@ -258,13 +368,17 @@ export async function retainDocument(cfg, dir, args = {}) {
             ...(unit.metadata || {}),
             duplicateOf: matchedId,
             duplicateMatch: match.kind,
-            ...(match.score == null ? {} : { duplicateScore: Number(match.score.toFixed(4)) }),
           },
         };
       }
     }
-    const result = await persistNewUnit(cfg, dir, target, { bestEffortEmbedding: args.autoCaptureFallback === true, allowSplit: true });
+    const result = await persistNewUnit(cfg, dir, target, {
+      bestEffortEmbedding: !!autoCaptureQuality || dedup.enabled,
+      allowSplit: true, mentionedAt: args.mentionedAt, pendingRequest: batch.pendingRequest,
+      reuseComplete: !!args.documentId || !!autoCaptureQuality || dedup.mode === 'block',
+    });
     persisted.push(result);
+    reusedIds.push(...result.reusedIds);
     if (dedup.enabled) for (const entry of result.entries) dedup.adopt(entry);
   }
   if (dedup.enabled && duplicates.length) {
@@ -278,9 +392,10 @@ export async function retainDocument(cfg, dir, args = {}) {
   const entries = persisted.flatMap(x => x.entries);
   if (autoCaptureQuality) {
     autoCaptureQuality.persisted = entries.length;
-    autoCaptureQuality.linkPruned = entries.reduce((sum, entry) => sum + (Number(entry.metadata?.linkPruned) || 0), 0);
+    autoCaptureQuality.linkPruned = persisted.reduce((sum, item) => sum + item.linkPruned, 0);
   }
-  if (reusedIds.length) notes.push(`已复用 ${reusedIds.length} 个相同文档分块`);
+  if (reusedIds.length) notes.push(`已复用 ${reusedIds.length} 个相同文档分块或分片`);
+  if (similar.length) notes.push(`${similar.length} 条内容相似但有差异，已保留新增内容`);
   notes.push(...persisted.map(x => x.note).filter(Boolean));
   const embeddingFallback = [...new Set(entries.map(entry => entry.metadata?.embeddingFallback).filter(Boolean))];
   if (embeddingFallback.length) {
@@ -301,7 +416,7 @@ export async function retainDocument(cfg, dir, args = {}) {
     id: entries[0]?.id || reusedIds[0], msgId: entries[0]?.msgId || reusedIds[0], date: entries[0]?.date,
     tags: entries[0]?.tags || [], text: entries[0]?.text,
     quality: autoCaptureQuality,
-    duplicates,
+    duplicates, similar,
     notes,
   };
 }

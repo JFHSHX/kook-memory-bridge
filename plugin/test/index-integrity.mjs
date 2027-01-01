@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   appendMemory, channelList, formatUnitMessage, kook, loadConfig, parseMemoryMessage, readMemory,
-  rebuildCache, resolveKey, writeMemory, writeState,
+  rebuildCache, resolveKey, writeMemory, writeState, KOOK_UNIT_MESSAGE_LIMIT,
 } from '../lib/core.js';
 import { __internals } from '../lib/index.js';
 import { createMcpHandler } from '../lib/mcp.js';
@@ -133,7 +133,7 @@ try {
   const split = await run('retain', { text: long, mode: 'chunks', overlap: 0 });
   assert.ok(split.count > 1);
   assert.equal(split.facts.map(f => f.text).join(''), long);
-  assert.ok(split.ids.every(id => messages.get(id).content.length <= 3900));
+  assert.ok(split.ids.every(id => messages.get(id).content.length <= KOOK_UNIT_MESSAGE_LIMIT));
   const job = { text: '甲'.repeat(230) + '乙'.repeat(80), mode: 'chunks', chunkSize: 200, documentId: 'retry' };
   const send = kook.send;
   let attempt = 0;

@@ -1,0 +1,49 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+
+// 同一个 index.jsonl 的提交串行化。不同数据目录和模型抽取互不阻塞。
+// 锁目录只含一个带 PID 的唯一文件，回收死进程时只删除实际读到的那个文件。
+function tryAcquire(lock, token) {
+  try {
+    fs.mkdirSync(lock, { mode: 0o700 });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    try {
+      const files = fs.readdirSync(lock);
+      if (!files.length) {
+        // 创建目录和写入 PID 之间有极短的空窗。
+        if (Date.now() - fs.statSync(lock).mtimeMs < 30000) return false;
+      } else {
+        const owner = /^(\d+)-[0-9a-f-]{36}$/.exec(files[0]);
+        if (files.length !== 1 || !owner) throw new Error('retain.lock 内容异常，请检查数据目录');
+        try { process.kill(Number(owner[1]), 0); return false; }
+        catch (err) { if (err.code !== 'ESRCH') return false; }
+        fs.unlinkSync(path.join(lock, files[0]));
+      }
+      fs.rmdirSync(lock);
+    } catch (err) {
+      if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(err.code)) throw err;
+    }
+    return false;
+  }
+  fs.writeFileSync(token, '', { mode: 0o600, flag: 'wx' });
+  return true;
+}
+
+export async function withRetainLock(dir, task, timeoutMs = 120000) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lock = path.join(dir, 'retain.lock');
+  const token = path.join(lock, process.pid + '-' + randomUUID());
+  const deadline = Date.now() + timeoutMs;
+  while (!tryAcquire(lock, token)) {
+    if (Date.now() >= deadline) throw new Error('等待同一数据目录的 retain 写入超时，请稍后重试');
+    await delay(20 + Math.random() * 30);
+  }
+  try { return await task(); }
+  finally {
+    fs.unlinkSync(token);
+    fs.rmdirSync(lock);
+  }
+}

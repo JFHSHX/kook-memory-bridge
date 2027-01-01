@@ -50,9 +50,15 @@ export function normalizeLink(link) {
   return { target, type, weight: clamp(link?.weight, 0, 1, 1) };
 }
 
+const isPart = (index, total) => Number.isSafeInteger(total) && total > 1
+  && Number.isSafeInteger(index) && index >= 0 && index < total;
+
 /** 宽松输入 → 严格、可 JSON 序列化的 MemoryUnit。 */
 export function normalizeUnit(input = {}) {
-  const body = text(input.text).trim();
+  // 文档已整体 trim，边界空白（包括纯空白片）在编码和重建时都属于正文。
+  const meta = input.metadata || input.unit_metadata || {};
+  const fragment = isPart(meta.splitIndex, meta.splitTotal) || isPart(meta.chunkIndex, meta.chunkTotal);
+  const body = fragment ? text(input.text) : text(input.text).trim();
   if (!body) throw new Error('记忆 text 不能为空');
   const mentionedAt = iso(input.mentionedAt || input.mentioned_at || Date.now(), 'mentionedAt', { nullable: false });
   const occurredStart = iso(input.occurredStart || input.occurred_start, 'occurredStart');

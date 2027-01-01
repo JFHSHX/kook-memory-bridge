@@ -4,5 +4,7 @@ node_modules/
 **/retrieval-hints.json
 **/config.json
 **/state.json
+**/retain.lock/
+**/retain.pending
 .env
 *.log

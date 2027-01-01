@@ -1,8 +1,59 @@
 # 交接说明 / Handoff
 
+## 0.5.3 写入修正版
+
+基于 `v0.5.2` 的 `0c2f802`。根包和插件包均标为 `0.5.3`。本次改动集中在 `plugin/lib/`，供 CLI、DSH、MCP 和 HTTP 共享。`src/` 的旧实现保持原状。
+
+### 升级与回退
+
+1. 在单独目录解压。沿用原有 `KOOK_MEMORY_HOME` 或 `~/.dsh/kook-memory`，保留机器人凭据、密钥、盐、频道和原配置。无需批量重写记忆，也无需启用 embedding。
+2. 使用 Node.js 20 或更新版本，在仓库根目录运行 `npm test`。写入专项可单独运行 `npm run test:retain`，注入专项运行 `npm run test:relevance`。
+3. 停止旧进程，切换代码路径，重启对应的 DSH、MCP 或 HTTP 服务。需要核对云端时，使用有读取权限的机器人和原密钥运行 `node cli.js rebuild --dry-run`，检查 `imported` 和 `failed`。只有确认频道及结果正确且需要重建时才执行 `node cli.js rebuild`。
+4. 回退时先处理未完成的上传，再切回旧源码并重启。旧版解码分片时可能移除边界空白，也不识别本版的断点信息。保留当前配置和索引备份。
+
+### 配置与行为
+
+保持纯关键词检索、关闭向量和查询侧模型时，可将以下字段合并到原配置。LLM 事实抽取仍由已有模型配置和写入模式决定。`chunks`、`verbatim` 不需要抽取模型。
+
+```json
+{
+  "embeddingProvider": "none",
+  "queryPlanner": "off",
+  "rerankerProvider": "none",
+  "llmRerank": false,
+  "retainDedup": "off"
+}
+```
+
+- 需要跳过跨文档精确重复时选 `block`，需要保留独立证据并关联重复来源时选 `reinforce`。默认 `off` 仍保留原有自动抓取过滤。范围变化、失效后重新启用和仅相似的事实都能写入。`duplicates` 列出精确命中，`similar` 仅给出相似候选的 ID 和分数。
+- 手动传入的链接会被保留。单片连一个字符和必要字段都装不下时会在该条发送前报错。自动整理使用实际写入的 `bank`，这次升级不会重分配历史排队计数。
+
+### 长文断点恢复
+
+对可重试的长文建议指定稳定的 `documentId`，按原文保存使用 `verbatim`。`chunks` 默认带重叠，需直接拼接时显式指定 `overlap: 0`。例如，对 `kook_retain` 使用以下参数，重试时保持整份请求相同。
+
+```json
+{
+  "bank": "work",
+  "documentId": "weekly-0042",
+  "mode": "verbatim",
+  "privateTags": ["#project/银杉"],
+  "text": "这里替换为完整原文"
+}
+```
+
+1. 每片收到 KOOK 消息 ID 后立即追加索引。分片发送失败时错误会列出已确认 ID 与未确认位置。下次写入遇到 `retain.pending` 会先读取频道历史，核对失败则保留标记并中止写入。标记文件只含请求摘要。
+2. 按 `metadata.chunkIndex` 和 `metadata.splitIndex` 从零开始排序。`count` 和 `ids` 只计本次新增，`reusedIds` 列出复用 ID。同一显式文档的完整多片请求重放应新增 0 条。单条事实仍遵循去重配置。
+3. `retain.lock/` 串行化同一主机、同一数据目录下的 retain 提交。不同设备各自维护索引，两个设备同时写同一频道仍可能重复。远端核对依赖历史消息可见、原密钥可用以及分页读取完成。重新运行 LLM 抽取若产生不同事实，不能保证复用上次分片。
+4. 旧版已经丢失的空白、漏写的事实或缺少请求标识的残片无法自动还原。请按原始材料核对，避免盲目重放。升级不会删除或合并旧消息。
+
+### 上传 GitHub
+
+把解压后包含 `package.json`、`plugin/` 和 `docs/` 的目录内容放在仓库根目录。仅添加 Release 附件不会更新 `main`。旧版根目录的 `kook-memory-bridge-keywords-from-v0.5.0.patch`、`kook-memory-bridge-keywords-incremental.patch` 和 `kook-memory-bridge-keywords-zh.md` 已从本版源码移除。用网页覆盖上传时需要另外移除这三个旧文件，历史副本仍在 `v0.5.2`。不要上传本地数据目录。
+
 ## 2027-01-01 关键词与标签版
 
-基于 `be40329` 继续开发，详见[升级交接、补丁选择与回退](keyword-memory.md)。已添加按需查询规划、私有层级标签、词组与别名匹配、时间筛选和本地旧记录补全。自动注入仍为最多 3 条，普通召回默认 8 条。部署前核对 `queryPlanner`、`llmRerank` 和外部模型的数据范围。本轮只跑隔离测试，未更新线上服务。
+详见[关键词与标签升级交接](keyword-memory.md)。已添加按需查询规划、私有层级标签、词组与别名匹配、时间筛选和本地旧记录补全。自动注入仍为最多 3 条，普通召回默认 8 条。部署前核对 `queryPlanner`、`llmRerank` 和外部模型的数据范围。
 
 ## 2026-12-31 本地修改版
 

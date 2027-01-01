@@ -78,9 +78,13 @@ Provider options:
 dsh plugin --profile web add ~/.dsh/dsh-go/plugins/kook-memory-bridge
 ```
 
-Restart the engine after code changes. `autoCapture` is opt-in and also requires an LLM. It extracts at `turn/end`, with `turn-stopping` retained as a compatibility trigger. Set `autoCaptureFactType=experience` to route automatic captures to the `exp` channel; otherwise they go to the main channel. Empty extraction results and a narrow set of transient status messages are skipped; retries are idempotent only within the same document and occurrence window. Cross-document repetitions, version numbers, entity whitespace and negation changes are preserved for consolidation.
+Restart the engine after code changes. Automatic capture requires `autoCapture=true` and a configured LLM. Capture runs at `turn/end`, with `turn-stopping` kept for compatibility. Set `autoCaptureFactType=experience` to route captures to the `exp` channel. Empty extractions and a narrow set of transient messages are skipped. Consolidation queues track the originating bank.
 
-The wire budget is 3900 characters against KOOK's approximately 4000-character limit. Automatic capture alone may prune reconstructible temporal, entity, then semantic links when over budget; body text and causal edges are preserved. Manual retain remains strict and reports an error instead.
+### Duplicate detection and retries
+
+`retainDedup` defaults to `off`, preserving independent evidence across documents. `block` skips normalized exact matches among active facts with the same bank, type, event times, tags, entities, context, retrieval hints and explicit links. `reinforce` writes another record with `metadata.duplicateOf`. With `embeddingProvider=none`, duplicate checks use only local rules. If embeddings and duplicate checks are enabled, scores above or equal to `retainDedupNearThreshold` (default 0.93) surface in `similar` as suggestions. A near match can still contain a numerical correction or negation, so the new fact is retained.
+
+The wire budget is 3980 characters including the header. Generated temporal, entity and semantic links can be pruned. Explicit links and causal edges are preserved. Only raw memory bodies can be split for transport. An oversized observation, document record or mental model fails before sending that unit. To resume a long write, repeat the same `documentId`, content and parameters. `count` and `ids` cover new messages only. `reusedIds` lists previously confirmed parts. The write lock coordinates retain calls that share a data directory on one host.
 
 Set `autoStartRuntime=true` to manage the full runtime lifecycle. `autoConsolidate=true` explicitly enables on-demand consolidation (off by default), using the existing `kook_consolidate` path without rewriting raw facts. Configure `autoConsolidateThreshold` (10), `autoConsolidateIntervalMs` (21600000), `autoConsolidateBackoffMs` (60000), and `autoConsolidateMaxBackoffMs` (3600000).
 
@@ -130,6 +134,7 @@ MCP supports `initialize`, `ping`, `tools/list`, and `tools/call` over stdio, us
 
 ```bash
 npm test
+npm run test:retain
 cd plugin && npm test
 ```
 
