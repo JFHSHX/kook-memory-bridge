@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readMemory } from './core.js';
 import { groupMentalModels, isMentalModelStale, knowledgePageProjection } from './mental-models.js';
+import { selectView } from './fact-state.js';
 
 const safeId = value => {
   const text = String(value || '');
@@ -50,10 +51,12 @@ export class KnowledgePages {
   }
 
   async list(bank = 'default') {
-    return this.models(bank).map(model => ({
+    const all = readMemory(this.dir).filter(row => row.bank === bank);
+    const active = selectView(all, { view: 'current' });
+    return groupMentalModels(all).map(model => ({
       bank, modelId: model.modelId, name: model.payload?.name || model.modelId,
       path: bank + '/' + model.modelId + '.md',
-      stale: isMentalModelStale(model, readMemory(this.dir)),
+      stale: isMentalModelStale(model, active),
       lastRefreshedAt: model.payload?.lastRefreshedAt || null,
       exists: fs.existsSync(this.fileFor(bank, model.modelId)),
     }));
@@ -72,7 +75,7 @@ export class KnowledgePages {
     this.busy = true;
     try {
       let refreshed = 0;
-      const rows = readMemory(this.dir);
+      const rows = selectView(readMemory(this.dir).filter(row => row.bank === bank), { view: 'current' });
       if (this.autoRefresh) {
         for (const model of this.models(bank)) {
           if (!isMentalModelStale(model, rows)) continue;

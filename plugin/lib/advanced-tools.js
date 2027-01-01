@@ -15,6 +15,8 @@ import {
 import { persistNewUnit, persistExistingUnit, deletePersistedUnit } from './retain.js';
 import { runReflectAgent } from './reflect-agent.js';
 import { ConsolidationRunner } from './consolidation-state.js';
+import { runtimeQuestion, runtimeReply } from './identity.js';
+import { queryView, viewFields, selectView } from './fact-state.js';
 import { validateCron } from './cron.mjs';
 
 const output = render => ({ schema: { type: 'object' }, render });
@@ -49,6 +51,7 @@ export function createAdvancedTools(cfg, dir) {
       type: 'object',
       properties: {
         question: { type: 'string' }, bank: { type: 'string' },
+        ...viewFields,
         limit: { type: 'integer', description: '每层证据上限，默认 6' },
         maxTokens: { type: 'integer' }, tags: { type: 'array', items: { type: 'string' } },
       },
@@ -61,12 +64,14 @@ export function createAdvancedTools(cfg, dir) {
     isConcurrencySafe: false,
     execute: async args => {
       if (!String(args.question || '').trim()) throw new Error('kook_reflect: question 不能为空');
+      queryView(args);
+      if (runtimeQuestion(args.question, args)) return runtimeReply();
       await ensureCache();
       const bank = args.bank || 'default';
       const client = createLLMClient(cfg);
       const limit = Math.max(1, Math.min(20, Number(args.limit) || 6));
       const result = await runReflectAgent({
-        cfg, dir, question: args.question, bank, limit, maxTokens: args.maxTokens || 6000,
+        cfg, dir, question: args.question, bank, limit, maxTokens: args.maxTokens || 6000, view: args.view, asOf: args.asOf,
         tags: args.tags || [], client, maxIterations: args.maxIterations || cfg.reflectMaxIterations || 10,
         decisionModel: args.decisionModel ?? cfg.decisionModel ?? true,
       });
@@ -100,9 +105,10 @@ export function createAdvancedTools(cfg, dir) {
       if (!bankConfig.enableObservations) {
         return { ok: true, mode: 'disabled', created: 0, updated: 0, deleted: 0, skipped: 0, note: '当前 bank 已关闭 observations' };
       }
-      const raw = rows.filter(e => e.bank === bank && e.kind === 'memory');
+      const active = selectView(rows.filter(e => e.bank === bank), { view: 'current' });
+      const raw = active.filter(e => e.kind === 'memory');
       const rawById = new Map(raw.map(f => [idOf(f), f]));
-      const observations = rows.filter(e => e.bank === bank && e.kind === 'observation' && !observationsAreStale(e, rawById));
+      const observations = active.filter(e => e.kind === 'observation' && !observationsAreStale(e, rawById));
       const groups = new Map();
       for (const fact of raw) {
         if (wanted && !wanted.has(idOf(fact))) continue;
@@ -238,9 +244,10 @@ export function createAdvancedTools(cfg, dir) {
       const bank = args.bank || 'default';
       const rows = readMemory(dir);
       const models = groupMentalModels(rows.filter(e => e.bank === bank));
+      const active = selectView(rows.filter(e => e.bank === bank), { view: 'current' });
       if (action === 'list') {
         return { ok: true, action, models: models.map(m => ({
-          modelId: m.modelId, msgId: m.msgId, name: m.payload?.name, stale: isMentalModelStale(m, rows),
+          modelId: m.modelId, msgId: m.msgId, name: m.payload?.name, stale: isMentalModelStale(m, active),
           lastMemorySeenAt: m.payload?.lastMemorySeenAt, schedule: m.payload?.schedule || {},
         })) };
       }
@@ -253,7 +260,7 @@ export function createAdvancedTools(cfg, dir) {
       }
       const model = models.find(m => m.modelId === args.modelId || m.msgId === args.msgId);
       if (!model) throw new Error('找不到 mental model；先 list 或 create');
-      if (action === 'get') return { ok: true, action, modelId: model.modelId, msgId: model.msgId, content: model.text, stale: isMentalModelStale(model, rows), model };
+      if (action === 'get') return { ok: true, action, modelId: model.modelId, msgId: model.msgId, content: model.text, stale: isMentalModelStale(model, active), model };
       if (action === 'delete') {
         for (const target of rows.filter(e => e.bank === bank && e.modelId === model.modelId && (e.kind === 'mental_model' || (e.kind === 'document' && e.documentId === model.documentId)))) {
           await deletePersistedUnit(cfg, dir, target.msgId);
@@ -261,22 +268,22 @@ export function createAdvancedTools(cfg, dir) {
         return { ok: true, action, modelId: model.modelId, msgId: model.msgId };
       }
       if (action !== 'refresh') throw new Error(`未知 action: ${action}`);
-      if (!args.force && !isMentalModelStale(model, rows)) return { ok: true, action, modelId: model.modelId, refreshed: false, content: model.text };
+      if (!args.force && !isMentalModelStale(model, active)) return { ok: true, action, modelId: model.modelId, refreshed: false, content: model.text };
       const client = createLLMClient(cfg);
       if (!client.enabled) throw new Error('refresh 需要 LLM；list/get 可直接读取现有模型，未配置时不伪造刷新');
       const configuredTimeout = Number(cfg.mentalModelTimeoutMs);
       const mentalModelTimeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 120000;
       const search = await searchKookMemory(cfg, dir, {
         query: model.payload?.sourceQuery || model.question, bank, entries: rows, scope: model.scope,
-        limit: 20, maxTokens: 10000, preferObservations: true,
+        limit: 20, maxTokens: 10000, preferObservations: true, forAnswer: true, view: 'current',
       });
       const sourceMemories = search.results.map(x => x.entry);
       if (!sourceMemories.length) return { ok: true, action, modelId: model.modelId, refreshed: false, note: '未命中当前范围内的证据，保留旧模型' };
       const scope = new Set(model.scope || []);
-      const facts = rows.filter(e => e.bank === bank && e.kind === 'memory' && (!scope.size || e.tags.some(t => scope.has(t))));
+      const facts = active.filter(e => e.kind === 'memory' && (!scope.size || e.tags.some(t => scope.has(t))));
       const seenAt = facts.reduce((max, f) => Math.max(max, f.ts || 0, f.metadata?.editedAt || 0), 0);
       const invalidSource = model.payload?.basedOn?.some(id => {
-        const row = rows.find(e => e.bank === bank && idOf(e) === id);
+        const row = active.find(e => idOf(e) === id);
         return !row || row.metadata?.editedAt > model.payload.lastMemorySeenAt
           || (row.kind === 'observation' && observationsAreStale(row, facts));
       });

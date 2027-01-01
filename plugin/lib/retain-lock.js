@@ -17,7 +17,7 @@ function tryAcquire(lock, token) {
         if (Date.now() - fs.statSync(lock).mtimeMs < 30000) return false;
       } else {
         const owner = /^(\d+)-[0-9a-f-]{36}$/.exec(files[0]);
-        if (files.length !== 1 || !owner) throw new Error('retain.lock 内容异常，请检查数据目录');
+        if (files.length !== 1 || !owner) throw new Error(path.basename(lock) + ' 内容异常，请检查数据目录');
         try { process.kill(Number(owner[1]), 0); return false; }
         catch (err) { if (err.code !== 'ESRCH') return false; }
         fs.unlinkSync(path.join(lock, files[0]));
@@ -32,13 +32,13 @@ function tryAcquire(lock, token) {
   return true;
 }
 
-export async function withRetainLock(dir, task, timeoutMs = 120000) {
+async function withDirectoryLock(dir, filename, task, timeoutMs = 120000) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lock = path.join(dir, 'retain.lock');
+  const lock = path.join(dir, filename);
   const token = path.join(lock, process.pid + '-' + randomUUID());
   const deadline = Date.now() + timeoutMs;
   while (!tryAcquire(lock, token)) {
-    if (Date.now() >= deadline) throw new Error('等待同一数据目录的 retain 写入超时，请稍后重试');
+    if (Date.now() >= deadline) throw new Error('等待同一数据目录的 ' + filename + ' 超时，请稍后重试');
     await delay(20 + Math.random() * 30);
   }
   try { return await task(); }
@@ -47,3 +47,7 @@ export async function withRetainLock(dir, task, timeoutMs = 120000) {
     fs.rmdirSync(lock);
   }
 }
+
+// A retain request may acquire the shorter commit lock, never the reverse.
+export const withRetainLock = (dir, task, timeout) => withDirectoryLock(dir, 'retain.lock', task, timeout);
+export const withIndexLock = (dir, task) => withDirectoryLock(dir, 'index.lock', task);

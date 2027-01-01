@@ -1,6 +1,6 @@
 import {
   requireChannel, readState, resolveKey, formatUnitMessage, kook,
-  readMemory, writeMemory, rebuildCache, cacheExists, dateOf,
+  readMemory, commitMemory, rebuildCache, cacheExists, dateOf,
 } from './core.js';
 import { assertBankId, resolveBankConfig, makeBankConfigUnit } from './banks.js';
 
@@ -58,6 +58,7 @@ export function createBankTool(cfg, dir) {
         await kook.edit(cfg, msgId, formatUnitMessage({ ...unit, date: previous.date }, resolveKey(cfg)));
       } else {
         const sent = await kook.send(cfg, channelId, formatUnitMessage(unit, resolveKey(cfg)));
+        if (!sent?.msg_id) throw new Error('KOOK 未返回配置消息 ID，请预检频道');
         msgId = String(sent.msg_id);
         ts = Number(sent.msg_timestamp) || Date.now();
       }
@@ -65,10 +66,8 @@ export function createBankTool(cfg, dir) {
         ...unit, id: msgId, msgId, ts, date: previous?.date || dateOf(ts),
         createdAt: previous?.createdAt || new Date(ts).toISOString(),
       };
-      writeMemory(dir, previous
-        ? rows.map(e => e.msgId === msgId ? entry : e)
-        : [...rows, entry]);
-      return { ok: true, action, bank, msgId, config: resolveBankConfig([...rows.filter(e => e.msgId !== msgId), entry], bank) };
+      await commitMemory(dir, entry);
+      return { ok: true, action, bank, msgId, config: resolveBankConfig(readMemory(dir), bank) };
     },
   };
 }

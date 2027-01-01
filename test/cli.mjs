@@ -18,6 +18,23 @@ assert.equal(explain.status, 0, explain.stderr);
 assert.deepEqual(JSON.parse(explain.stdout).resultIds, ['cli-1']);
 assert.ok(!explain.stdout.includes('共用引擎'));
 assert.equal(JSON.parse(explain.stdout).planner, 'local');
+const fixture = path.join(dir, 'questions.jsonl');
+fs.writeFileSync(fixture, [
+  { query: '共用引擎', relevantIds: ['cli-1'] },
+  { query: '云杉种植指南', relevantIds: [] },
+  { query: 'KOOK 版本号', runtime: true },
+].map(row => JSON.stringify(row)).join('\n'));
+const evaluate = () => spawnSync(process.execPath, ['cli.js', 'evaluate', fixture], { env, encoding: 'utf8' });
+const result = evaluate();
+assert.equal(result.status, 0, result.stderr);
+const summary = JSON.parse(result.stdout);
+assert.equal(summary.turnHitAt3, 1);
+assert.equal(summary.noAnswerRejection, 1);
+assert.equal(summary.runtimeCorrect, 1);
+assert.doesNotMatch(result.stdout, /共用引擎|cli-1/);
+fs.writeFileSync(fixture, '{"query":"敏感问题","relevantIds":["other-bank"]}');
+assert.equal(evaluate().status, 1);
+fs.unlinkSync(fixture);
 const tags = spawnSync(process.execPath, ['cli.js', 'tags'], { env, encoding: 'utf8' });
 assert.equal(tags.status, 0, tags.stderr);
 assert.deepEqual(JSON.parse(tags.stdout), [{ tag: '#fact', count: 1, public: 1, private: 0, inferred: 0 }]);

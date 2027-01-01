@@ -9,10 +9,11 @@ import {
   types,
   typeOf,
   typeLabel,
+  stateBadge,
+  stateLabels,
   tags,
   tagsOf,
   entitiesOf,
-  matches,
   memoryRow,
 } from './ui.js';
 import { graphView } from './graph.js';
@@ -74,7 +75,7 @@ export function shell({ data: d, page, theme, collapsed }) {
             ${icon('search', 17)}<span>搜索记忆或实体</span><kbd>${hotkey}</kbd>
           </button>
           ${button('theme', theme === 'dark' ? 'sun' : 'moon', '切换明暗主题')}
-          <button data-action="add" class="primary add" aria-label="新建记忆">${icon('plus', 18)}<span>新建记忆</span></button>
+          ${d.readOnly ? '<span class="chip">只读</span>' : `<button data-action="add" class="primary add" aria-label="新建记忆">${icon('plus', 18)}<span>新建记忆</span></button>`}
         </div>
       </header>
       <main></main>
@@ -96,7 +97,7 @@ function listToolbar(state) {
                 `<button data-action="tab" data-value="${key}" aria-pressed="${state.tab === key}">${title}</button>`,
             )
             .join('')}</div>`
-        : `<label class="control">${icon('list-filter', 16)}<select id="type" aria-label="记忆类型">${options([['all', '全部类型'], ...Object.entries(types).map(([k, [v]]) => [k, v])], state.type)}</select>${icon('chevron-down', 14)}</label>
+        : `<label class="control">${icon('list-filter', 16)}<select id="type" aria-label="记忆类型或状态">${options([['all', '全部类型'], ...Object.entries(types).map(([k, [v]]) => [k, v]), ...Object.entries(stateLabels).slice(0, 6)], state.type)}</select>${icon('chevron-down', 14)}</label>
     <label class="control">${icon('arrow-up-down', 16)}<select id="sort" aria-label="记忆排序">${options(
       [
         ['desc', '最新优先'],
@@ -158,7 +159,12 @@ export function resultsView(state) {
       more(items.length)
     );
   }
-  const filtered = data.memories.filter((m) => (type === 'all' || type === typeOf(m)) && matches(m, query));
+  if (query.trim() && !state.found) return '<p class="muted">正在搜索完整正文…</p>';
+  const ids = query.trim() && new Set(state.found.ids);
+  const filtered = data.memories.filter((m) =>
+    ids ? ids.has(m.id) : type === 'all' || type === typeOf(m) || type === m.state,
+  );
+  const total = ids ? state.found.total : filtered.length;
   if (!filtered.length)
     return data.memories.length
       ? blank
@@ -171,7 +177,7 @@ export function resultsView(state) {
   if (sort === 'asc') filtered.reverse();
   let prev = '';
   return (
-    counter(filtered.length, '条记忆') +
+    counter(total, '条记忆') +
     `<div class="${page === 'timeline' ? 'timeline-path' : 'memory-list'}">` +
     filtered
       .slice(0, limit)
@@ -183,10 +189,12 @@ export function resultsView(state) {
       })
       .join('') +
     '</div>' +
-    more(filtered.length)
+    more(total)
   );
 }
 function queryView(state) {
+  if (state.data.readOnly)
+    return empty('lock-keyhole', '本次连接为只读', '可在全部记忆里搜索原文。调用检索与模型需要管理员令牌。');
   if (!state.data.index.present || state.data.index.error) {
     return empty(
       'hard-drive',
@@ -203,27 +211,40 @@ function queryView(state) {
     <h2>${icon(recall ? 'scan-search' : 'sparkles', 22)}${label}</h2>
     <form id="ask">
       <textarea name="query" required autofocus maxlength="4000" rows="3" placeholder="${recall ? '输入一句对话，查看哪些记忆会通过相关性门槛…' : '例如，我之前为什么关闭了 Embedding？'}">${esc(state.ask?.query)}</textarea>
+      <div class="time-controls">
+        <label class="control">${icon('calendar-days', 16)}<select name="view" aria-label="事实范围">${options(
+          [
+            ['auto', '自动判断'],
+            ['current', '当前有效'],
+            ['history', '历史记录'],
+            ['asOf', '指定时点'],
+          ],
+          state.ask?.view,
+        )}</select>${icon('chevron-down', 14)}</label>
+        <label class="as-of" ${state.ask?.view === 'asOf' ? '' : 'hidden'}>本地时间<input name="asOf" type="datetime-local" value="${esc(state.ask?.asOf)}"></label>
+      </div>
       <div class="query-footer">
       ${
         recall
           ? `<label class="control"><select name="mode" aria-label="检索方式">${options(
               [
                 ['related', '相关性筛选'],
+                ['simulate', '模拟 DSH 注入'],
                 ['all', '普通召回'],
               ],
               state.ask?.mode,
             )}</select>${icon('chevron-down', 14)}</label>
-      <label>上限 <input name="limit" type="number" min="1" max="10" required value="${state.ask?.limit || features.limit}"></label>`
+      <label>上限 <input name="limit" type="number" min="1" max="10" required value="${state.ask?.limit || features.limit}" ${state.ask?.mode === 'simulate' ? 'disabled' : ''}></label>`
           : `<small>${features.llm ? '生成带有来源的回答' : '证据模式 · 显示关联原文'}</small>`
       }
       <button class="primary">${icon(recall ? 'search' : 'send', 16)}${recall ? '开始测试' : '提问'}</button></div>
     </form>
-    <p class="muted">${remote ? '检索会按服务端配置调用模型，可能发送问题或候选记忆。' : '当前使用本地关键词和标签检索。'}${recall ? '相关性筛选沿用自动注入的门槛和去重规则。' : ''}</p>
+    <p class="muted">${remote ? '检索会按服务端配置调用模型，可能发送问题或候选记忆。' : '当前使用本地关键词和标签检索。'}${recall ? '手动筛选跳过画像与自动拒绝。DSH 模拟沿用本服务配置，在当前页面比较上一次模拟结果。' : ''}</p>
   </section><div id="answers">${state.answer || ''}</div>`;
 }
 function traceView(result, find) {
   const d = result.diagnostics;
-  if (!d?.excluded) return '';
+  if (!d?.excluded && !result.preview) return '';
   const reasons = {
     conflict: '检索线索冲突',
     name: '名称未匹配',
@@ -232,13 +253,14 @@ function traceView(result, find) {
     keyword: '关键词分数过低',
     relative: '与最佳匹配分差过大',
     coverage: '关键词覆盖率不足',
+    partial: '有完整原句，仅局部匹配',
     reranker: '未通过重排与证据门槛',
     duplicate: '重复正文或同源证据',
     limit: '已达条数上限',
     budget: '文本预算不足',
     llm: '语言模型重排移除',
   };
-  const excluded = d.excluded
+  const excluded = (d.excluded || [])
     .map(({ id, reason }) => {
       const row = find(id);
       const label = reasons[reason] || reason;
@@ -258,7 +280,34 @@ function traceView(result, find) {
   </div>`;
 }
 export function answerView(result, state) {
+  if (result.mode === 'runtime') {
+    return `<section class="panel settings-panel"><h3>${icon('server')}当前运行版本 · v${esc(result.version)}</h3>
+      <p>${esc(result.answer)}</p><small>来源为运行中的服务，未查询历史记忆或外部模型。</small></section>`;
+  }
   const d = result.diagnostics;
+  const find = (id) =>
+    state.data.memories.find((m) => m.id === id) || state.data.models.find((m) => m.id === id);
+  let label = '';
+  if (result.previewMode === 'dsh') {
+    let reason;
+    if (result.repeated) reason = '与本页上次模拟的内容相同，本轮不重复注入。';
+    else if (d.fallback === 'disabled') reason = '该服务已关闭自动注入。';
+    else if (d.abstained) reason = '规划器判断本轮无须取用记忆。';
+    else if (d.runtime) reason = '直接使用服务的运行版本。';
+    else if (d.cardIncluded) reason = '已按配置加入匹配的画像片段。';
+    else reason = result.preview ? '本轮有可注入的记忆。' : '本轮没有通过筛选的记忆。';
+    const count = result.repeated ? 0 : d.returned;
+    label = `<div class="scope-info">DSH 模拟 · HTTP 服务 v${esc(result.version)} · 本轮 ${count} 条记忆<br>${reason}</div>`;
+    if (result.repeated || d.runtime || !result.hits.length)
+      return label + (result.repeated ? '' : traceView(result, find));
+  }
+  const selection = d?.viewStats || result.viewStats;
+  const skipped = Object.entries(selection?.omitted || {}).map(
+    ([why, n]) => esc(stateLabels[why] || why) + ' ' + num(n),
+  );
+  const scope = selection
+    ? `<div class="scope-info">${{ current: '当前有效', history: '历史检索', asOf: '时点回查' }[selection.view]}${skipped.length ? ' · 全库预筛排除　' + skipped.join('　') : ''}</div>`
+    : '';
   const reason = {
     keyword: '关键词',
     lexical: '关键词与别名',
@@ -267,8 +316,6 @@ export function answerView(result, state) {
     cause: '直接原因',
     reranker: '重排',
   };
-  const find = (id) =>
-    state.data.memories.find((m) => m.id === id) || state.data.models.find((m) => m.id === id);
   const rows =
     result.hits ||
     (result.evidence
@@ -291,6 +338,8 @@ export function answerView(result, state) {
     ? `<div class="panel metrics">${metrics}</div><div class="muted">用时 ${Number(d.durationMs)} ms · 查询规划 ${esc(planner[d.planner] || d.planner)} · 向量 ${d.embedding === 'disabled' ? '关闭' : esc(d.embedding)} · 排序 ${esc(d.reranker?.toUpperCase())}${d.fallback ? ' · 回退原因 ' + esc(d.fallback) : ''}</div>`
     : '';
   return (
+    label +
+    scope +
     overview +
     (result.answer ? `<article class="panel prose">${esc(result.answer)}</article>` : '') +
     (rows.length
@@ -319,7 +368,9 @@ export function answerView(result, state) {
 
 function syncView(state) {
   const { data: d, preview } = state;
-  const ready = preview?.ok && preview.failed === 0 && preview.imported > 0;
+  const ready = preview?.ok && preview.previewId && preview.failed === 0 && preview.imported > 0;
+  const diff = preview?.diff;
+  const q = d.quality;
   const metric = (label, value) =>
     `<div><small>${label}</small><strong>${value == null ? '—' : num(value)}</strong></div>`;
   return `<h2>索引与频道</h2><p class="muted">${d.demo ? '演示使用临时模拟频道，退出服务后清空。' : '预检读取所有已配置频道，验证消息能否用当前密钥解密。'}</p>
@@ -330,28 +381,49 @@ function syncView(state) {
     <p>索引行数包含全部库的记忆、观察、模型、文档分块与配置。${esc(d.index.error)}</p>
   </section>
   <section class="panel settings-panel">
+    <h3>${icon('scan-search')}当前库 · 记忆质量</h3>
+    <div class="metrics">${metric('有关键词的事实', q.keywords)}${metric('有私有标签的事实', q.privateTags)}${metric('待核实观察', q.unverified)}${metric('证据变动', q.stale)}${metric('状态冲突', q.conflicts)}</div>
+    <p>待核实的观察保留原文，默认不参与自动注入。可在全部记忆中按状态筛选。</p>
+    <div class="toolbar">${button('inspect-state', 'eye', '核对观察', 'secondary', 'unverified')}${button('inspect-state', 'list-filter', '检查冲突', 'secondary', 'conflict')}</div>
+  </section>
+  <section class="panel settings-panel">
     <h3>${icon('cloud')}KOOK 频道</h3>
+    ${
+      d.readOnly
+        ? '<p>请使用管理员令牌预检频道或重建索引。</p></section>'
+        : `
     ${!d.features.bot || !d.features.channel ? '<p class="problem">请在数据目录的 config.json 中配置 botToken 和频道，并确认使用原加密密钥。重启服务后再预检。</p>' : ''}
     ${
       preview
         ? `<div class="metrics">${metric('扫描消息', preview.scanned)}${metric('可导入', preview.imported)}${metric('普通消息', preview.non_memory)}${metric('失败', preview.failed)}</div>
-    <p>${preview.ok ? '预检完成 · ' + time(preview.at) : esc(preview.error)}${preview.ok && d.index.total != null ? '　相差 ' + num(Math.abs(preview.imported - d.index.total)) + ' 行' : ''}</p>`
+    <p>${preview.ok ? '预检完成 · ' + time(preview.at) : esc(preview.error)} ${esc(preview.diffError)}</p>
+    ${
+      diff
+        ? `<div class="metrics diff">${metric('仅云端', diff.added.count)}${metric('仅本地', diff.localOnly.count)}${metric('同 ID 更新', diff.updated.count)}${metric('未改变', diff.unchanged)}</div>
+    <p>其中 ${num(diff.replacedChunks)} 个本地模型分块在频道有新版。确认后会先加密备份已有索引。${diff.duplicateLocalIds ? '本地重复 ID 数量为 ' + num(diff.duplicateLocalIds) : ''}</p>`
+        : ''
+    }`
         : '<p>先预检，核对可导入数量后再重建。重建将替换所有记忆库的本地索引。</p>'
     }
     <div class="toolbar">${button('preview', 'scan-search', '预检频道', 'secondary')}<button class="primary" data-action="rebuild" ${ready ? '' : 'disabled'}>${icon('refresh-cw', 16)}重建本地索引</button></div>
-  </section>`;
+  </section>`
+    }`;
 }
 
 function settingsView({ data: d }) {
   const c = d.config,
     f = d.features;
   const info = [
+    ['运行版本', 'v' + d.version],
+    ['访问权限', d.readOnly ? '只读' : '管理'],
     ['服务模式', d.demo ? '本地演示' : 'KOOK Memory Bridge'],
     ['机器人凭据', f.bot ? '已配置' : '待配置'],
     ['频道', f.channel ? '已配置' : '待配置'],
     ['语言模型', f.llm ? '已配置' : '待配置'],
     ['Embedding', f.embedding === 'none' ? '关闭' : f.embedding],
     ['注入上限', f.limit + ' 条'],
+    ['DSH 自动注入', f.autoInject ? '开启' : '关闭'],
+    ['固定画像', f.profile ? '开启' : '关闭'],
     ['去重模式', f.dedup],
   ];
   return `<section class="panel settings-panel">
@@ -366,7 +438,7 @@ function settingsView({ data: d }) {
     <label class="checkline">优先召回观察<input type="checkbox" class="switch" name="recallPreferObservations" ${c.recallPreferObservations ? 'checked' : ''}></label>
     <label>记忆抽取要求<textarea rows="2" name="retainMission">${esc(c.retainMission)}</textarea></label>
     <label>问答要求<textarea rows="2" name="reflectMission">${esc(c.reflectMission)}</textarea></label>
-    <button class="primary">${icon('save', 16)}保存到当前记忆库</button>
+    ${d.readOnly ? '' : `<button class="primary">${icon('save', 16)}保存到当前记忆库</button>`}
   </form>`;
 }
 export function pageView(state) {
@@ -377,7 +449,7 @@ export function pageView(state) {
     body = listToolbar(state) + `<div id="results">${resultsView(state)}</div>`;
   } else if (state.page === 'models') {
     body =
-      `<div class="toolbar"><p class="muted">共 ${d.models.length} 个模型</p>${button('new-model', 'plus', '新建模型', 'secondary')}</div>` +
+      `<div class="toolbar"><p class="muted">共 ${d.models.length} 个模型</p>${d.readOnly ? '' : button('new-model', 'plus', '新建模型', 'secondary')}</div>` +
       (d.models.length
         ? d.models
             .map(
@@ -398,6 +470,7 @@ export function pageView(state) {
 }
 
 export function memoryForm(state, row) {
+  const hints = row?.retrieval || {};
   return `<form id="write" data-id="${esc(row?.id)}">
     <div class="form-body">
       <label>记忆正文<textarea autofocus name="text" rows="5" maxlength="${row ? 3500 : 100000}" placeholder="记录一个事实、偏好或决定…" required>${esc(row?.text)}</textarea></label>
@@ -413,6 +486,23 @@ export function memoryForm(state, row) {
       }
       <label>私有标签 <small>仅密文可见，逗号分隔</small><input name="privateTags" value="${esc(row?.privateTags?.join(', '))}" placeholder="#project/银杉, #topic/检索"></label>
       <label>公开标签 <small>在 KOOK 频道明文显示</small><input name="tags" value="${esc(row?.tags?.join(', '))}" placeholder="#fact"></label>
+      <details class="validity" ${hints.stateKey || hints.validFrom || hints.validUntil || hints.status ? 'open' : ''}>
+        <summary>事实时效与替换关系</summary>
+        <div class="time-form">
+          <label>状态标识<input name="stateKey" maxlength="96" value="${esc(hints.stateKey)}" placeholder="例如 atlas/database"></label>
+          <small>同库同标识的最新生效值用于当前回答。请用原文保存，普通事件可留空。</small>
+          <label>生效时间<input name="validFrom" value="${esc(hints.validFrom)}" placeholder="2026-12-01T09:00:00+08:00"></label>
+          <label>失效时间<input name="validUntil" value="${esc(hints.validUntil)}" placeholder="可选，带时区的 ISO 时间"></label>
+          <label>手动状态<select name="status">${options(
+            [
+              ['', '按时间判断'],
+              ['ended', '已终止'],
+              ['superseded', '已替换'],
+            ],
+            hints.status,
+          )}</select></label>
+        </div>
+      </details>
       <small>${state.data.demo ? '操作只影响本次演示。' : '保存至 ' + esc(state.data.bank) + '，请勿写入密钥。'}</small>
     </div>${formFooter(row ? '保存修改' : '写入记忆', 'check')}
   </form>`;
@@ -456,7 +546,13 @@ export function detail(row, state) {
     ['发生时间', row.occurredStart && time(row.occurredStart, true)],
     ['提及时间', row.mentionedAt && time(row.mentionedAt, true)],
     ['编辑时间', row.editedAt && time(row.editedAt, true)],
+    ['状态标识', row.retrieval?.stateKey],
+    ['生效时间', row.retrieval?.validFrom && time(row.retrieval.validFrom, true)],
     ['失效时间', row.retrieval?.validUntil && time(row.retrieval.validUntil, true)],
+    [
+      '观察来源',
+      { manual: '直接记录', derived: '原始事实', reviewed: '人工核实', unknown: '缺少证据 ID' }[row.origin],
+    ],
     ['关键词', row.retrieval?.keywords?.join('、')],
     ['上下文', row.context],
     ['文档 ID', row.documentId],
@@ -465,11 +561,12 @@ export function detail(row, state) {
     ['记忆 ID', row.id],
   ];
   return `<div class="form-body details">
-    <div class="meta">${typeLabel(row)}${row.inactive ? '已失效' : ''}<time>${time(row.ts, true)}</time></div>
+    <div class="meta">${typeLabel(row)}${stateBadge(row)}<time>${time(row.ts, true)}</time></div>
     <div class="prose">${esc(row.text)}</div><div class="chips">${tags(row)}</div>
     <div class="toolbar">${button('locate', 'waypoints', '图谱定位', 'secondary', row.id)}
       ${button('copy', 'copy', '复制原文', 'icon-btn', row.id)}
-      ${button('edit', 'pencil', '编辑', 'secondary', row.id)}${button('delete', 'trash', '删除', 'icon-btn danger', row.id)}</div>
+      ${data.readOnly ? '' : button('edit', 'pencil', '编辑', 'secondary', row.id) + button('delete', 'trash', '删除', 'icon-btn danger', row.id)}</div>
+    ${!data.readOnly && (row.state === 'unverified' || row.origin === 'reviewed') ? button('review', 'check', row.origin === 'reviewed' ? '撤销核实' : '人工核实此观察', 'secondary', row.id) : ''}
     ${
       row.entities.length
         ? `<h3>关联实体</h3><div class="chips">${entitiesOf(row)

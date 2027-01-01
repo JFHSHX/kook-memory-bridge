@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   requireChannel, readState, resolveKey, formatUnitMessage, kook, channelFor, cacheExists, rebuildCache,
-  readMemory, appendMemory, writeMemory, defenseApply, dateOf, fitOrSplitUnit, diag,
+  readMemory, cacheStamp, commitMemory, removeMemory, defenseApply, dateOf, fitOrSplitUnit, diag,
 } from './core.js';
 import { normalizeUnit } from './units.js';
 import { resolveBankConfig } from './banks.js';
@@ -12,6 +12,7 @@ import { createEmbeddingProvider, embedWithCache, cosineSimilarity } from './emb
 import { filterAutoCaptureUnits } from './capture-quality.js';
 import { createRetainDedupChecker, resolveRetainDedupMode, resolveRetainDedupNearThreshold } from './retain-dedup.js';
 import { withRetainLock } from './retain-lock.js';
+import { validateState } from './fact-state.js';
 
 const entityNames = unit => new Set((unit.entities || []).map(e => e.canonical || String(e.name || e).toLocaleLowerCase()));
 
@@ -133,6 +134,7 @@ export async function persistNewUnit(cfg, dir, input, {
     const wire = formatUnitMessage(part, key);
     // 仅记录请求摘要。服务端成功而响应丢失时，下次提交先从 KOOK 核对。
     if (resumable) fs.writeFileSync(pendingFile(dir), part.metadata.splitRequest || part.metadata.chunkRequest, { mode: 0o600 });
+    const before = cacheStamp(dir);
     let sent;
     try {
       sent = await kook.send(cfg, channelId, wire);
@@ -150,7 +152,7 @@ export async function persistNewUnit(cfg, dir, input, {
     };
     entries.push(entry);
     try {
-      appendMemory(dir, entry);
+      await commitMemory(dir, entry, before);
       if (resumable) fs.unlinkSync(pendingFile(dir));
     } catch (error) {
       if (resumable) throw new Error(`KOOK 已写入 ${entry.msgId}，本地登记失败，请用相同参数重试`, { cause: error });
@@ -168,26 +170,29 @@ export async function persistExistingUnit(cfg, dir, previous, input) {
     date: previous.date || dateOf(previous.ts), createdAt: previous.createdAt,
     updatedAt: new Date().toISOString(),
   };
-  const rows = readMemory(dir);
-  writeMemory(dir, rows.some(e => e.msgId === previous.msgId)
-    ? rows.map(e => e.msgId === previous.msgId ? entry : e)
-    : [...rows, entry]);
+  await commitMemory(dir, entry);
   return entry;
 }
 
 export async function deletePersistedUnit(cfg, dir, msgId) {
   await kook.del(cfg, msgId);
-  const rows = readMemory(dir);
-  writeMemory(dir, rows.filter(e => e.msgId !== msgId));
+  await removeMemory(dir, msgId);
 }
 
 export async function retainDocument(cfg, dir, args = {}) {
+  validateState(args.retrieval);
+  if (args.retrieval?.stateKey && (args.factType === 'observation' || (args.mode && args.mode !== 'verbatim'))) {
+    throw new Error('stateKey 只适用于原始事实，请用 verbatim 一次写入一条');
+  }
+  if (args.retrieval?.stateKey) args = { ...args, mode: 'verbatim' };
   // 无效配置在任何请求前拒绝。只有重建与提交需要串行，模型抽取在锁外完成。
   const mode = resolveRetainDedupMode(cfg);
   resolveRetainDedupNearThreshold(cfg);
   const coldRequest = !cacheExists(dir) ? await withRetainLock(dir, () => ensureRetainIndex(cfg, dir)) : undefined;
   // 保留字段只允许由当前写入流程生成。
   const metadata = { ...args.metadata };
+  delete metadata.observationOrigin;
+  if (args.factType === 'observation' && !args.autoCaptureFallback) metadata.observationOrigin = 'manual';
   for (const field of ['chunkRequest', 'chunkTotal', 'splitRequest', 'splitTotal', 'splitIndex', 'explicitLinks']) delete metadata[field];
   args = { ...args, metadata };
   const batch = await prepareRetain(cfg, dir, args, mode);

@@ -9,7 +9,6 @@ import {
   dialog,
   closeDialog,
   splitFields,
-  matches,
   time,
 } from './ui.js';
 import {
@@ -44,6 +43,8 @@ let loading = 0;
 let session = 0;
 let writing = false;
 let trail = [];
+let inspection = 0;
+let listRequest = 0;
 document.documentElement.dataset.theme = state.theme;
 
 function showLogin(message = '') {
@@ -53,11 +54,11 @@ function showLogin(message = '') {
   graph = null;
   closeDialog();
   trail = [];
-  state.data = state.answer = state.ask = state.preview = null;
+  state.data = state.answer = state.ask = state.preview = state.lastSimulation = null;
   $('#notifications').replaceChildren();
   $('#app').innerHTML = `<section class="gate"><form id="login" class="panel">
     ${brand}<h2>连接记忆库</h2><label>HTTP 访问令牌<input name="token" autofocus type="password" required autocomplete="off" placeholder="KOOK_HTTP_TOKEN"></label>
-    ${message ? `<small class="problem">${esc(message)}</small>` : '<small>令牌仅用于当前页面的请求。</small>'}
+    ${message ? `<small class="problem">${esc(message)}</small>` : '<small>使用已配置的 HTTP 令牌，或读取数据目录下的 studio-admin.token。令牌只保留在当前页面。</small>'}
     <button class="primary">连接</button></form></section>`;
   $('#login input').focus();
 }
@@ -98,9 +99,11 @@ const report = (e) => {
 };
 
 function resetList() {
-  Object.assign(state, { query: '', type: 'all', sort: 'desc', limit: 40 });
+  listRequest++;
+  Object.assign(state, { query: '', type: 'all', sort: 'desc', limit: 40, found: null });
 }
 function render() {
+  inspection++;
   graph?.destroy();
   graph = null;
   if (!state.data) return;
@@ -110,11 +113,22 @@ function render() {
   document.title = pages[state.page][0] + ' · KOOK Memory';
   $('#app').innerHTML = shell(state);
   $('main').innerHTML = pageView(state);
-  if (state.page === 'graph') graph = mountGraph(state, inspect);
+  if (state.data.readOnly) {
+    document
+      .querySelectorAll('#bank-config input, #bank-config textarea, #bank-config select')
+      .forEach((el) => {
+        el.disabled = true;
+      });
+  }
+  if (state.page === 'graph') graph = mountGraph(state, (...args) => inspect(...args).catch(report));
+  if (['library', 'timeline'].includes(state.page) && state.query.trim()) {
+    state.limit = 40;
+    updateResults();
+  }
 }
 async function load(bank = state.data?.bank) {
   const seq = ++loading;
-  const data = await api('workspace' + (bank ? '?bank=' + encodeURIComponent(bank) : ''));
+  const data = await api('workspace?projection=graph' + (bank ? '&bank=' + encodeURIComponent(bank) : ''));
   if (seq !== loading) return;
   if (state.data?.bank !== data.bank) {
     resetList();
@@ -122,8 +136,10 @@ async function load(bank = state.data?.bank) {
     state.filters = defaultFilters();
   }
   data.authenticated = Boolean(token);
+  state.found = null;
+  state.limit = 40;
   state.data = data;
-  state.answer = state.ask = null;
+  state.answer = state.ask = state.lastSimulation = null;
   render();
 }
 async function connect() {
@@ -141,13 +157,63 @@ async function connect() {
 }
 window.addEventListener('hashchange', () => {
   resetList();
-  state.ask = state.answer = null;
+  state.ask = state.answer = state.lastSimulation = null;
   render();
 });
 
-function search(query = '') {
+async function updateResults(append = false) {
+  const ticket = ++listRequest;
+  const { data, query, sort, type, page } = state;
+  const result = $('#results');
+  if (page === 'entities' || !query.trim()) {
+    state.found = null;
+    result.innerHTML = resultsView(state);
+    return;
+  }
+  if (!append) {
+    state.found = null;
+    result.innerHTML = resultsView(state);
+    await new Promise((resolve) => setTimeout(resolve, 140));
+  }
+  const valid = () => ticket === listRequest && state.data === data && result === $('#results');
+  if (!valid()) return;
+  try {
+    const prior = append ? state.found?.ids || [] : [];
+    const part = await api('workspace/page', {
+      bank: data.bank,
+      query,
+      type,
+      sort,
+      offset: prior.length,
+      limit: 40,
+    });
+    if (!valid()) return;
+    state.found = { total: part.total, ids: [...prior, ...part.ids] };
+    state.limit = state.found.ids.length;
+    result.innerHTML = resultsView(state);
+  } catch (error) {
+    if (valid()) {
+      result.innerHTML = empty('search', '检索失败', error.message);
+      report(error);
+    }
+  }
+}
+
+async function search(query = '') {
   const q = query.trim();
-  const rows = state.data.memories.filter((m) => matches(m, q));
+  const field = $('#find');
+  const data = state.data;
+  const valid = () => field === $('#find') && field.value === query && data === state.data;
+  let rows = data.memories;
+  let total = rows.length;
+  if (q) {
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    if (!valid()) return;
+    const page = await api('workspace/page', { bank: data.bank, query: q, limit: 8 });
+    if (!valid()) return;
+    rows = rows.filter((row) => page.ids.includes(row.id));
+    total = page.total;
+  }
   const subjects =
     q &&
     directory(rows, 'entity')
@@ -155,17 +221,27 @@ function search(query = '') {
       .slice(0, 6);
   $('#search-results').innerHTML =
     `${subjects.length ? `<div class="chips">${subjects.map((e) => button('entity', 'box', e.value, 'chip', e.value)).join('')}</div>` : ''}
-    <small>${q ? '匹配 ' + rows.length + ' 条记忆' : '最近记忆'}</small>
+    <small>${q ? '匹配 ' + total + ' 条记忆' : '最近记忆'}</small>
     ${rows
       .slice(0, 8)
       .map((row) => memoryRow(row, '', true))
       .join('')}
-    ${rows.length > 8 ? button('all-results', 'arrow-right', '查看全部结果', 'secondary', query) : ''}
+    ${total > 8 ? button('all-results', 'arrow-right', '查看全部结果', 'secondary', query) : ''}
     ${!rows.length ? '<p>试试其他项目名或标签。</p>' : ''}`;
 }
-function inspect(type, value, back = false) {
-  if (!back) trail.push({ type, value });
+async function inspect(type, value, back = false) {
+  const ticket = ++inspection;
   const d = state.data;
+  if (type === 'memory' || type === 'model') {
+    const key = type === 'memory' ? 'id' : 'modelId';
+    const item = (type === 'memory' ? d.memories : d.models).find((m) => m[key] === value);
+    if (!item) return notice('未找到本地记录，请刷新索引视图。', true);
+    const params = new URLSearchParams({ projection: 'detail', bank: d.bank, [key]: value });
+    const full = await api('workspace?' + params);
+    if (ticket !== inspection || d !== state.data) return;
+    Object.assign(item, full[type]);
+  }
+  if (!back) trail.push({ type, value });
   const title = { memory: '记忆详情', entity: '实体详情', tag: '标签详情', model: '心智模型' };
   let html;
   if (type === 'memory') {
@@ -178,7 +254,7 @@ function inspect(type, value, back = false) {
     html = `<div class="form-body details">
       <h2>${esc(m.name)}</h2><p class="muted">${esc(m.question)}</p>
       <div class="prose">${esc(m.text)}</div><small>最近刷新　${time(m.lastRefreshedAt, true)}</small>
-      ${d.features.llm ? button('refresh-model', 'refresh-cw', '刷新模型', 'secondary', value) : '<small>配置语言模型后可刷新摘要。</small>'}
+      ${d.readOnly ? '' : d.features.llm ? button('refresh-model', 'refresh-cw', '刷新模型', 'secondary', value) : '<small>配置语言模型后可刷新摘要。</small>'}
       <h3>引用证据 · ${basedOn.length}</h3>${basedOn.map((row) => memoryRow(row, '', true)).join('')}</div>`;
   } else {
     const item = directory(d.memories, type).find(
@@ -204,8 +280,12 @@ function showBanks() {
       ${icon('database')}${esc(b.id)} <small>${b.count} 条</small>${b.id === d.bank ? icon('check') : ''}</button>`,
       )
       .join('')}
-    <form id="new-bank"><label>新建记忆库<input name="name" maxlength="64" required placeholder="输入名称"></label><button class="secondary">创建</button></form>
-    <small>创建后会在当前 KOOK 频道保存一条加密配置。</small>
+    ${
+      d.readOnly
+        ? ''
+        : `<form id="new-bank"><label>新建记忆库<input name="name" maxlength="64" required placeholder="输入名称"></label><button class="secondary">创建</button></form>
+    <small>创建后会在当前 KOOK 频道保存一条加密配置。</small>`
+    }
   </section>`,
   );
 }
@@ -213,6 +293,7 @@ function confirmAction(title, desc, action, caption, value = '') {
   dialog(
     title,
     `<div class="form-body"><p class="prose">${esc(desc)}</p></div>
+    ${action === 'forget' ? '<label class="backup-choice"><input id="backup" type="checkbox" checked> 删除前保存本机加密副本</label>' : ''}
     <div class="actions"><button class="secondary" data-action="close">取消</button>
     <button class="${action === 'forget' ? 'destructive' : 'primary'}" data-action="${action}" data-value="${esc(value)}">${caption}</button></div>`,
   );
@@ -224,6 +305,7 @@ async function runAction(name, el, value) {
     case 'connect':
       return connect();
     case 'close':
+      inspection++;
       return closeDialog();
     case 'back': {
       trail.pop();
@@ -276,7 +358,19 @@ async function runAction(name, el, value) {
       resetList();
       render();
       break;
+    case 'inspect-state':
+      location.hash = 'library';
+      window.addEventListener(
+        'hashchange',
+        () => {
+          state.type = value;
+          render();
+        },
+        { once: true },
+      );
+      break;
     case 'more':
+      if (state.found) return updateResults(true);
       state.limit += 40;
       $('#results').innerHTML = resultsView(state);
       break;
@@ -292,8 +386,7 @@ async function runAction(name, el, value) {
         <div id="search-results"></div></div>`,
         'search-dialog',
       );
-      search();
-      break;
+      return search();
     case 'all-results':
       closeDialog();
       if (state.page !== 'library') {
@@ -316,8 +409,7 @@ async function runAction(name, el, value) {
     case 'model':
     case 'tag':
     case 'entity':
-      inspect(name, value);
-      break;
+      return inspect(name, value);
     case 'copy': {
       await navigator.clipboard.writeText(d.memories.find((m) => m.id === value).text);
       el.innerHTML = icon('check');
@@ -348,11 +440,31 @@ async function runAction(name, el, value) {
         ),
       );
       break;
+    case 'review': {
+      const undo = d.memories.find((m) => m.id === value).origin === 'reviewed';
+      return confirmAction(
+        undo ? '撤销人工核实？' : '确认观察仍然准确？',
+        undo
+          ? '将保留原文并退出自动注入候选。'
+          : '核实后此观察可参与自动注入。只在频道中更新人工标记，不会补造来源。',
+        'apply-review',
+        undo ? '撤销核实' : '确认准确',
+        value,
+      );
+    }
+    case 'apply-review': {
+      const row = d.memories.find((m) => m.id === value);
+      return commit(
+        'tools/kook_edit',
+        { id: value, expectedRevision: row.revision, reviewObservation: row.origin !== 'reviewed' },
+        '已更新核实状态',
+      );
+    }
     case 'delete': {
       const text = d.memories.find((m) => m.id === value).text;
       confirmAction(
         '删除这条记忆？',
-        '将从当前频道和本地索引中删除，删除后无法撤销。\n\n' + text.slice(0, 180),
+        '将从当前频道和本地索引删除。备份可离线导出，不能恢复原频道消息 ID。\n\n' + text.slice(0, 180),
         'forget',
         '确认删除',
         value,
@@ -360,7 +472,15 @@ async function runAction(name, el, value) {
       break;
     }
     case 'forget':
-      return commit('tools/kook_forget', { id: value }, '已删除记忆');
+      return commit(
+        'tools/kook_forget',
+        {
+          id: value,
+          backup: $('#backup').checked,
+          expectedRevision: d.memories.find((m) => m.id === value).revision,
+        },
+        '已删除记忆',
+      );
     case 'new-model':
       dialog(
         '新建心智模型',
@@ -389,7 +509,7 @@ async function runAction(name, el, value) {
       );
       break;
     case 'apply-rebuild':
-      return commit('rebuild', { dryRun: false }, '本地索引已重建');
+      return commit('rebuild', { dryRun: false, expectedPreview: state.preview.previewId }, '本地索引已重建');
     default:
       graph?.action(name, el);
   }
@@ -407,6 +527,7 @@ async function commit(path, payload, message) {
       if (result.notes?.length) message += ' · ' + result.notes.join(' ');
     }
     if (result.note) message = result.note;
+    if (result.backup) message += ' · 加密备份 ' + result.backup;
     closeDialog();
     notice(message, result.index_updated === false);
     try {
@@ -450,11 +571,23 @@ async function submit(form) {
       const id = form.dataset.id;
       const saved = d.memories.find((m) => m.id === id);
       const body = { text: fields.text.trim(), privateTags: splitFields(fields.privateTags) };
+      const validity = {};
+      let modified = false;
+      for (const key of ['stateKey', 'validFrom', 'validUntil', 'status']) {
+        const value = fields[key].trim();
+        if (value) validity[key] = value;
+        if ((saved?.retrieval?.[key] || '') !== value) modified = true;
+      }
+      if (modified && id) body.validity = validity;
+      if (!id && modified) {
+        if (fields.mode !== 'verbatim') throw new Error('设置时效字段请使用原文保存。');
+        body.retrieval = validity;
+      }
       if (!body.text) throw new Error('请填写正文。');
       if (id || fields.tags.trim()) body.tags = splitFields(fields.tags);
       if (id) {
         if (fields.text === saved.text) delete body.text;
-        return commit('tools/kook_edit', { ...body, id }, '已更新记忆');
+        return commit('tools/kook_edit', { ...body, id, expectedRevision: saved.revision }, '已更新记忆');
       }
       if (fields.mode === 'verbatim' || fields.mode === 'chunks') body.entities = splitFields(fields.entities);
       return commit('retain', { ...body, mode: fields.mode, factType: fields.factType }, '已写入');
@@ -463,16 +596,31 @@ async function submit(form) {
       const reflect = state.page === 'reflect';
       const query = fields.query.trim();
       if (!query) throw new Error('请输入问题。');
-      const related = fields.mode === 'related';
+      const simulateAuto = fields.mode === 'simulate';
+      const related = fields.mode === 'related' || simulateAuto;
       const payload = reflect
         ? { question: query }
-        : { query, relevantOnly: related, explain: related, limit: Number(fields.limit) };
+        : {
+            query,
+            relevantOnly: related,
+            explain: related,
+            simulateAuto,
+            limit: simulateAuto ? undefined : Number(fields.limit),
+          };
+      if (fields.view === 'asOf') {
+        if (!fields.asOf) throw new Error('请选择回查时间');
+        payload.asOf = new Date(fields.asOf).toISOString();
+      } else payload.view = fields.view;
       state.ask = fields;
       const results = $('#answers');
       results.innerHTML = '<div class="pending">正在检索记忆…</div>';
       try {
         const result = await api(reflect ? 'reflect' : 'recall', { bank: d.bank, ...payload });
         if (!results.isConnected) return;
+        if (simulateAuto) {
+          result.repeated = !!result.preview && state.lastSimulation === result.preview;
+          state.lastSimulation = result.preview;
+        }
         state.answer = answerView(result, state);
         results.innerHTML = state.answer;
       } catch (error) {
@@ -525,21 +673,27 @@ document.addEventListener('submit', (e) => {
   busy(e.submitter, () => submit(e.target));
 });
 document.addEventListener('input', ({ target }) => {
-  if (target.id === 'find') search(target.value);
+  if (target.id === 'find') search(target.value).catch(report);
   if (target.id === 'query') {
     state.query = target.value;
     state.limit = 40;
-    $('#results').innerHTML = resultsView(state);
+    updateResults();
   }
 });
 document.addEventListener('change', ({ target }) => {
+  if (target.name === 'view') $('.as-of').hidden = target.value !== 'asOf';
+  if (target.name === 'mode' && target.form?.id === 'ask') {
+    const limit = $('#ask input[name=limit]');
+    limit.disabled = target.value === 'simulate';
+    if (limit.disabled) limit.value = state.data.features.limit;
+  }
   if (target.name === 'mode' && target.form?.id === 'write') {
     $('#entity-field').hidden = !['verbatim', 'chunks'].includes(target.value);
   }
   if (target.id === 'type' || target.id === 'sort') {
     state[target.id] = target.value;
     state.limit = 40;
-    $('#results').innerHTML = resultsView(state);
+    updateResults();
   }
   if (target.id === 'graphType' || target.id === 'graphDays') {
     state.pin = null;

@@ -190,13 +190,20 @@ export function selectInjectionResults(results = [], options = {}) {
     const excerpt = evidenceExcerpt(item.entry.text, [options.query, ...(lexical?.terms || [])].join(' '));
     accepted.push({ ...item, excerpt, injectionReason: reason });
   }
-  const fitting = accepted.filter(item => estimateTokens(item.excerpt) <= quality.maxTokens);
+  const inBudget = accepted.filter(item => estimateTokens(item.excerpt) <= quality.maxTokens);
+  // A long, verbatim lookup has stronger evidence than an overlapping keyword.
+  // Preserve other independently supported answers and the direct-cause path below.
+  const phrase = normalizeFactText(withoutTags(options.query));
+  const exact = phrase.length >= 16 && !rerankerActive && inBudget.some(item => normalizedText(item).includes(phrase));
+  const fitting = exact ? inBudget.filter(item => item.injectionReason === 'semantic'
+    || normalizedText(item).includes(phrase)) : inBudget;
   const preferred = quality.preferObservations ? preferObservations(fitting, quality.limit) : fitting;
   const deduped = dedupeEvidenceResults(preferred);
   const packed = [];
   if (excluded) {
     for (const item of accepted) {
-      if (!fitting.includes(item)) excluded.set(idOf(item), 'budget');
+      if (!inBudget.includes(item)) excluded.set(idOf(item), 'budget');
+      else if (!fitting.includes(item)) excluded.set(idOf(item), 'partial');
       else if (!deduped.results.includes(item)) excluded.set(idOf(item), 'duplicate');
       else excluded.set(idOf(item), 'limit');
     }

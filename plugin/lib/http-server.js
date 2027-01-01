@@ -1,4 +1,10 @@
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { createGzip } from 'node:zlib';
+import { diag } from './core.js';
+import { runtime, version } from './identity.js';
 import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
 import { workspaceSnapshot } from './workspace.js';
@@ -21,20 +27,67 @@ async function serveStudio(res, asset) {
 
 const clean = value => String(value || '').replace(/Bearer\s+\S+/gi, 'Bearer <redacted>').slice(0, 500);
 
-export function createHttpServer({ tools, workspace, authToken = '', host = '127.0.0.1', port = 8787 }) {
+function privateToken(dir) {
+  const filename = path.join(dir, 'studio-admin.token');
+  try {
+    fs.writeFileSync(filename, randomBytes(32).toString('hex') + '\n', { mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  const stat = fs.lstatSync(filename);
+  if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077))) {
+    throw new Error('studio-admin.token 必须是仅当前用户可读写的普通文件');
+  }
+  const token = fs.readFileSync(filename, 'utf8').trim();
+  if (!/^[0-9a-f]{64}$/.test(token)) throw new Error('自动生成的 studio-admin.token 无效');
+  return token;
+}
+
+export function createHttpServer({ tools, workspace, authToken = '', readToken = '', host = '127.0.0.1', port = 8787 }) {
   let started;
+  const admin = String(authToken || '').trim();
+  const reader = String(readToken || (workspace && !workspace.demo && (workspace.cfg?.httpReadToken || process.env.KOOK_HTTP_READ_TOKEN)) || '').trim();
+  let token = admin;
   const registry = typeof tools === 'function' ? tools : () => tools;
   const find = name => registry().find(def => def.name === name);
   const execute = async (name, args) => {
     const def = find(name);
     if (!def) throw new Error('未知工具: ' + name);
-    return def.execute(args || {});
+    if (workspace && name === 'kook_rebuild' && args?.dryRun !== true && !args?.expectedPreview) {
+      return { ok: false, error: '请先预检，再提供 expectedPreview' };
+    }
+    if (workspace && name === 'kook_recall' && args?.refresh) {
+      return { ok: false, error: '请先在数据同步中预检并重建，再召回' };
+    }
+    if (workspace && name === 'kook_http') throw new Error('服务管理请使用本机 MCP 或 CLI');
+    const audit = workspace && !workspace.demo && !['kook_recall','kook_status','kook_reflect'].includes(name);
+    let ok = false;
+    try {
+      const result = await def.execute(args || {});
+      ok = result?.ok !== false;
+      return result;
+    } finally {
+      if (audit) diag(workspace.dir, 'http_operation', {
+        tool: def.name, ok, dryRun: args?.dryRun === true,
+        action: ['set','create','delete','refresh','list','get'].includes(args?.action) ? args.action : undefined,
+      });
+    }
   };
   const server = http.createServer(async (req, res) => {
     const send = (status, value) => {
       if (status === 200 && value?.ok === false) status = 422;
       const body = JSON.stringify(value);
-      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Accept-Encoding' };
+      if (status === 200 && value?.projection === 'graph' && body.length > 4096 &&
+          /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '')) {
+        res.writeHead(status, { ...headers, 'Content-Encoding': 'gzip' });
+        const gzip = createGzip({ level: 3 });
+        gzip.on('error', () => res.destroy());
+        gzip.pipe(res);
+        gzip.end(body);
+        return;
+      }
+      res.writeHead(status, headers);
       res.end(body);
     };
     try {
@@ -46,20 +99,28 @@ export function createHttpServer({ tools, workspace, authToken = '', host = '127
           && req.headers.origin !== 'https://' + req.headers.host) {
         return send(403, { ok: false, error: '只允许同源网页访问' });
       }
-      if (workspace && !authToken && !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '')) {
+      if (workspace && !admin && !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '')) {
         return send(403, { ok: false, error: '请通过本机地址访问控制台' });
       }
-      if (authToken && req.headers.authorization !== 'Bearer ' + authToken) return send(401, { ok: false, error: 'unauthorized' });
-      if (workspace && req.method === 'GET' && url.pathname === '/v1/workspace') {
-        return send(200, workspaceSnapshot(workspace, url.searchParams.get('bank')));
+      const readOnly = !!reader && req.headers.authorization === 'Bearer ' + reader;
+      if (token && !readOnly && req.headers.authorization !== 'Bearer ' + token) return send(401, { ok: false, error: 'unauthorized' });
+      const pageRequest = workspace && req.method === 'POST' && url.pathname === '/v1/workspace/page';
+      if (readOnly && !pageRequest && (req.method !== 'GET' || !['/healthz','/v1/workspace'].includes(url.pathname))) {
+        return send(403, { ok: false, error: '只读会话仅可浏览本地索引' });
       }
-      if (req.method === 'GET' && url.pathname === '/healthz') return send(200, { ok: true, status: 'ok', tools: registry().length, uptimeMs: Date.now() - started });
-      if (req.method === 'GET' && url.pathname === '/v1/status') return send(200, await execute('kook_status', {}));
+      if (workspace && req.method === 'GET' && url.pathname === '/v1/workspace') {
+        const options = { projection: url.searchParams.get('projection') ?? 'full',
+          id: url.searchParams.get('id'), modelId: url.searchParams.get('modelId') };
+        return send(200, { ...workspaceSnapshot(workspace, url.searchParams.get('bank'), options), readOnly });
+      }
+      if (req.method === 'GET' && url.pathname === '/healthz') return send(200, { ok: true, status: 'ok', runtime, version, tools: registry().length, uptimeMs: Date.now() - started });
+      if (req.method === 'GET' && url.pathname === '/v1/status') return send(200, await execute('kook_status', { localOnly: url.searchParams.get('localOnly') === 'true' }));
       if (req.method === 'GET' && url.pathname === '/v1/tools') return send(200, { ok: true, tools: registry().map(def => ({ name: def.name, description: def.description, parameters: def.parameters })) });
       if (req.method === 'GET' && url.pathname === '/v1/memories') return send(200, await execute('kook_recall', {
         query: url.searchParams.get('query') || undefined, bank: url.searchParams.get('bank') || 'default',
         limit: Number(url.searchParams.get('limit') || 10), tags: url.searchParams.getAll('tag'),
         relevantOnly: url.searchParams.get('relevantOnly') === 'true',
+        view: url.searchParams.get('view') ?? undefined, asOf: url.searchParams.get('asOf') ?? undefined,
       }));
       if (req.method === 'GET' && url.pathname === '/v1/mental-models') return send(200, await execute('kook_mental_model', { action: 'list', bank: url.searchParams.get('bank') || 'default' }));
       if (req.method === 'GET' && url.pathname === '/v1/pages') return send(200, await execute('kook_pages', { action: 'list', bank: url.searchParams.get('bank') || 'default' }));
@@ -80,6 +141,8 @@ export function createHttpServer({ tools, workspace, authToken = '', host = '127
       }
       let args = {};
       if (chunks.length) { try { args = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return send(400, { ok: false, error: 'invalid JSON' }); } }
+      if (!args || Array.isArray(args) || typeof args !== 'object') return send(400, { ok: false, error: 'JSON object required' });
+      if (pageRequest) return send(200, workspaceSnapshot(workspace, args.bank, { ...args, projection: 'page' }));
       if (req.method === 'POST' && url.pathname === '/v1/retain') return send(200, await execute('kook_retain', args));
       if (req.method === 'POST' && url.pathname === '/v1/recall') return send(200, await execute('kook_recall', args));
       if (req.method === 'POST' && url.pathname === '/v1/reflect') return send(200, await execute('kook_reflect', args));
@@ -97,9 +160,11 @@ export function createHttpServer({ tools, workspace, authToken = '', host = '127
   return {
     server,
     async start({ port: requestedPort = port, host: requestedHost = host } = {}) {
-      if (!['127.0.0.1', '::1', 'localhost'].includes(requestedHost) && !String(authToken || '').trim()) {
+      if (!['127.0.0.1', '::1', 'localhost'].includes(requestedHost) && !admin) {
         throw new Error('监听非回环地址必须配置 httpToken 或 KOOK_HTTP_TOKEN');
       }
+      if (!admin && workspace && !workspace.demo) token = privateToken(workspace.dir);
+      if (reader && (reader === token || !token)) throw new Error('只读令牌与管理员令牌必须分别设置且不同');
       started = Date.now();
       await new Promise((resolve, reject) => {
         const onError = error => { server.off('listening', resolve); reject(error); };
@@ -120,7 +185,7 @@ export function createHttpTools({ cfg, dir, tools }) {
   const text = value => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }];
   return [{
     name: 'kook_http',
-    description: 'HTTP API：工具发现、通用工具执行、记忆/模型/页面路由与可选 Bearer 鉴权。',
+    description: '带 Bearer 登录的 HTTP 控制台。未配置管理员令牌时仅监听本机，令牌保存在数据目录 studio-admin.token。',
     parameters: { type: 'object', properties: {
       action: { type: 'string', enum: ['start', 'stop', 'status'] },
       port: { type: 'integer' }, host: { type: 'string' },

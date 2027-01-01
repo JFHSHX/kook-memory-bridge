@@ -1042,6 +1042,58 @@ textarea::placeholder {
   margin-bottom: 18px;
   font-size: 17px;
 }
+.time-controls,
+.as-of,
+.backup-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  color: var(--sub);
+  font-size: 13px;
+}
+.time-controls,
+.time-form {
+  margin-top: 14px;
+}
+.time-form {
+  display: grid;
+  gap: 12px;
+}
+.validity summary {
+  cursor: pointer;
+  color: var(--violet);
+}
+.as-of input {
+  width: auto;
+  max-width: 100%;
+}
+.backup-choice {
+  padding: 0 24px 18px;
+}
+.backup-choice input {
+  width: auto;
+  accent-color: var(--purple);
+}
+.scope-info {
+  margin: 0 0 14px;
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.9;
+}
+.state-chip {
+  color: var(--violet);
+}
+.settings-panel .diff {
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.meta {
+  flex-wrap: wrap;
+}
+.status-line small {
+  white-space: nowrap;
+}
 .query-panel p {
   margin-top: 18px;
   font-size: 12px;

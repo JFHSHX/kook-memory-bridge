@@ -5,12 +5,14 @@ const path = require('path');
 const os = require('os');
 
 const USAGE = `用法:
-  node cli.js status | rebuild [--dry-run] [--allow-empty]
+  node cli.js version | status [--local] | rebuild [--dry-run | --expected-preview ID] [--allow-empty]
+  node cli.js recovery-export <备份编号> <新文件路径>    离线解密，绝不覆盖已有文件
   node cli.js explain "待检验的问题" [bank]    仅使用本地关键词，输出注入诊断
+  node cli.js evaluate <用例.jsonl> [bank]    离线回放标注问题，只输出汇总
   node cli.js tags [bank]                    统计本地标签，含私有标签
-  node cli.js enrich [bank] [--limit 20] [--apply]  预览旧记忆补全，--apply 将选定正文发送给已配置的 LLM
+  node cli.js enrich [bank] [--local] [--limit 20] [--apply]  仅预览。--local 全程离线，省略时 --apply 将选定正文发送给已配置的 LLM
   node cli.js retain "内容" [公开标签1,公开标签2] [chunks|verbatim|concise|verbose|custom] [--private-tags "标签1,标签2"] [--bank NAME]
-  node cli.js recall "关键词" [bank] [--relevant-only] | forget <id> [--bank NAME]
+  node cli.js recall "关键词" [bank] [--relevant-only] [--view current|history] [--as-of ISO] | forget <id> [--bank NAME]
   node cli.js edit <id> ["新内容"] [--private-tags "标签1,标签2"] [--bank NAME]
   node cli.js pin|unpin <id> [--bank NAME] | peek "<完整消息或密文>"
   node cli.js bank list|get|set [bank] [JSON配置]
@@ -23,8 +25,22 @@ MCP: node plugin/bin/mcp-stdio.js`;
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   if (!cmd) { console.log(USAGE); return; }
+  if (['version','-v','--version'].includes(cmd)) {
+    console.log('kook-memory-bridge v' + require('./plugin/package.json').version);
+    return;
+  }
   const dataDir = process.env.KOOK_MEMORY_HOME || path.join(os.homedir(), '.dsh', 'kook-memory');
   const { __internals } = await import('./plugin/lib/index.js');
+  if (cmd === 'recovery-export') {
+    if (rest.length !== 2) throw new Error('请提供备份编号与新文件路径');
+    const { readRecovery, loadConfig, resolveKey } = await import('./plugin/lib/core.js');
+    const key = resolveKey(loadConfig({}, dataDir, { initialize: false }));
+    const archive = readRecovery(dataDir, key, rest[0]);
+    const body = archive.type === 'index' ? archive.data.index : JSON.stringify(archive.data) + '\n';
+    require('node:fs').writeFileSync(rest[1], body, { mode: 0o600, flag: 'wx' });
+    console.log('已离线导出明文，请妥善保管。未更改活动索引或频道。');
+    return;
+  }
   if (cmd === 'tags' || cmd === 'enrich') {
     const { cacheExists, loadConfig, readMemory } = await import('./plugin/lib/core.js');
     const { enrichHints, tagInventory, withCachedHints } = await import('./plugin/lib/hint-cache.js');
@@ -41,18 +57,24 @@ async function main() {
     while (rest.length) {
       const arg = rest.shift();
       if (arg === '--limit') options.limit = Number(rest.shift());
+      else if (arg === '--local') options.local = true;
       else if (arg === '--apply') options.apply = true;
       else throw new Error('enrich 参数无效');
     }
     console.log(JSON.stringify(await enrichHints(cfg, dataDir, rows, options), null, 2));
     return;
   }
-  if (cmd === 'explain') {
-    if (!rest[0]?.trim()) throw new Error('explain 需要问题');
+  if (cmd === 'explain' || cmd === 'evaluate') {
+    if (!rest[0]?.trim()) throw new Error(cmd === 'evaluate' ? 'evaluate 需要用例文件' : 'explain 需要问题');
     const { cacheExists, loadConfig } = await import('./plugin/lib/core.js');
     if (!cacheExists(dataDir)) throw new Error('没有本地索引，请先完成重建');
     const cfg = loadConfig({ dataDir }, dataDir, { initialize: false });
     const bank = rest[1] || cfg.bank || 'default';
+    if (cmd === 'evaluate') {
+      const { evaluateFile } = await import('./standalone/evaluate.mjs');
+      console.log(JSON.stringify(await evaluateFile(rest[0], dataDir, cfg, bank), null, 2));
+      return;
+    }
     const { meta } = await __internals.buildInjectionDetails(dataDir, rest[0], {
       ...cfg, bank, embeddingProvider: 'none', rerankerProvider: 'none', queryPlanner: 'off', llmRerank: false,
     });
@@ -82,10 +104,14 @@ async function main() {
     if (value?.ok === false) process.exitCode = 1;
   }
   switch (cmd) {
-    case 'status': return run('kook_status', {});
-    case 'rebuild':
+    case 'status': return run('kook_status', { localOnly: rest.includes('--local') });
+    case 'rebuild': {
+      if (rest[0] === '--expected-preview' && rest.length === 2 && /^[a-f0-9]{64}$/.test(rest[1])) {
+        return run('kook_rebuild', { expectedPreview: rest[1] });
+      }
       if (rest.some(value => !['--dry-run', '--allow-empty'].includes(value))) throw new Error('未知 rebuild 参数');
       return run('kook_rebuild', { dryRun: rest.includes('--dry-run'), allowEmpty: rest.includes('--allow-empty') });
+    }
     case 'retain': return run('kook_retain', {
       bank, privateTags,
       text: rest[0] || '', tags: rest[1] ? rest[1].split(',') : undefined, mode: rest[2] || undefined,
@@ -93,8 +119,15 @@ async function main() {
     case 'recall':
     case 'search': {
       const relevantOnly = rest.includes('--relevant-only');
+      const option = key => {
+        const i = rest.indexOf(key);
+        if (i < 0) return;
+        if (!rest[i+1] || rest[i+1].startsWith('--')) throw new Error(key + ' 缺少参数');
+        return rest.splice(i, 2)[1];
+      };
+      const view = option('--view'), asOf = option('--as-of');
       const [query = '', bank = 'default'] = rest.filter(arg => arg !== '--relevant-only');
-      return run('kook_recall', { query, bank, relevantOnly });
+      return run('kook_recall', { query, bank, relevantOnly, view, asOf });
     }
     case 'edit': return run('kook_edit', { bank, id: rest[0], text: rest.length > 1 ? rest.slice(1).join(' ') : undefined, privateTags });
     case 'forget': return run('kook_forget', { bank, id: rest[0] });

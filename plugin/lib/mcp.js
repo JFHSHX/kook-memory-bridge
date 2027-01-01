@@ -1,5 +1,4 @@
-import { createRequire } from 'node:module';
-const packageVersion = createRequire(import.meta.url)('../package.json').version;
+import { version as packageVersion } from './identity.js';
 
 export function createMcpHandler(toolDefinitions, { name = 'kook-memory-bridge', version = packageVersion } = {}) {
   const tools = new Map(toolDefinitions.map(def => [def.name, def]));
@@ -14,7 +13,7 @@ export function createMcpHandler(toolDefinitions, { name = 'kook-memory-bridge',
           protocolVersion: params?.protocolVersion || '2025-03-26',
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name, version },
-          instructions: 'KOOK encrypted memory with Hindsight-style retain/recall/reflect/observations/mental models.',
+          instructions: `KOOK Memory Bridge v${version}. Check kook_status(localOnly=true) for this running process. Historical release memories are not installed versions. Use relevantOnly=true for context.`,
         });
       }
       if (method === 'ping') return response({});

@@ -160,7 +160,7 @@ export function parseExtractedFacts(raw, { bank = 'default', documentId, chunkId
       bank, documentId, chunkId, context,
       text: fact.text || fact.fact,
       privateTags,
-      retrieval: { ...hints, topics: [
+      retrieval: { ...hints, stateKey: undefined, validFrom: undefined, topics: [
         ...inferred.filter(tag => tag.startsWith('#project/')),
         ...(Array.isArray(hints.topics) ? hints.topics : []),
       ] },

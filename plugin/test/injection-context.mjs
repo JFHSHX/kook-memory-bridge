@@ -98,6 +98,13 @@ try {
 
   const disabled = await __internals.buildInjectionDetails(dir, '简体中文回复', { autoInject: false, injectionIncludeProfile: true });
   assert.equal(disabled.text, '');
+  const simulate = (cfg, args = {}) => __internals.buildTools({ dataDir: dir, injectionIncludeProfile: true, ...cfg })
+    .find(t => t.name === 'kook_recall').execute({ query: '骑自行车', relevantOnly: true, explain: true, simulateAuto: true, ...args });
+  assert.equal((await simulate({})).diagnostics.cardIncluded, true);
+  assert.equal((await simulate({}, { view: 'history' })).diagnostics.cardIncluded, false);
+  assert.equal((await simulate({ autoInject: false })).preview, '');
+  assert.equal((await simulate({ autoInject: false }, { query: 'KOOK 版本号' })).preview, '');
+  assert.equal((await simulate({}, { simulateAuto: false })).diagnostics.cardIncluded, false);
   const report = fact('report', '无关的开场白。'.repeat(90) + '巡检机器人每周三在北门充电。');
   writeMemory(dir, [...rows, report]);
   const clipped = await __internals.buildInjectionDetails(dir, '巡检机器人每周三在北门充电');

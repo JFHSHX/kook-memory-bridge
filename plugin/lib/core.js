@@ -6,6 +6,8 @@ import {
 } from 'node:crypto';
 import { encodeUnit, decodeUnit, normalizeUnit } from './units.js';
 import { applyDefense } from './defense.js';
+import { withIndexLock } from './retain-lock.js';
+import { compareIndex, previewRevision } from './reconcile.js';
 
 export const MAX_TEXT = 3500;
 export const API_BASE = 'https://www.kookapp.cn/api/v3';
@@ -200,10 +202,10 @@ export function fitUnitToKook(input, key, { protectedLinks = 0 } = {}) {
   }
   // 只有检索提示可以退化。明确的状态、失效日期和用户手工私有标签必须保留。
   const hints = original.retrieval;
-  if (hints?.keywords || hints?.aliases || hints?.topics || hints?.purpose) {
-    const { status, validUntil } = hints;
+  if (hints?.keywords || hints?.aliases || hints?.topics) {
+    const { keywords, aliases, topics, ...stable } = hints;
     return fitUnitToKook({
-      ...original, retrieval: { status, validUntil }, metadata: { ...original.metadata, hintsPruned: true },
+      ...original, retrieval: stable, metadata: { ...original.metadata, hintsPruned: true },
     }, key, { protectedLinks });
   }
   throw lastError;
@@ -257,7 +259,7 @@ export function fitOrSplitUnit(input, key, { allowSplit = false, protectedLinks 
     return { units: [fitted], linkPruned: Number(fitted.metadata?.linkPruned) || 0 };
   }
   catch (error) { if (!overBudget(error)) throw error; lastError = error; }
-  if (!allowSplit || unit.kind !== 'memory' || unit.factType === 'observation') throw lastError;
+  if (!allowSplit || unit.kind !== 'memory' || unit.factType === 'observation' || unit.retrieval?.stateKey) throw lastError;
   const units = splitUnitBody(unit, key, { protectedLinks, splitRequest });
   return { units, linkPruned: unit.links.length - units[0].links.length };
 }
@@ -362,12 +364,46 @@ export function writeMemory(dir, rows) {
 }
 
 export function appendMemory(dir, entry) {
-  fs.appendFileSync(path.join(dir, 'index.jsonl'), JSON.stringify(entry) + '\n', { mode: 0o600 });
+  appendPrivate(path.join(dir, 'index.jsonl'), JSON.stringify(entry) + '\n');
+}
+
+function appendPrivate(file, content, rotateAfter = Infinity) {
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW, 0o600);
+  try {
+    const info = fs.fstatSync(fd);
+    if (!info.isFile()) throw new Error('缓存与诊断日志必须是普通文件');
+    if (process.platform !== 'win32' && (info.mode & 0o077)) fs.fchmodSync(fd, 0o600);
+    if (info.size > rotateAfter) fs.ftruncateSync(fd, 0);
+    fs.writeFileSync(fd, content);
+  } finally { fs.closeSync(fd); }
+}
+
+// All plugin writers merge after the remote operation, under the same filesystem
+// lock. A concurrent rebuild may already have imported a successful send.
+export function commitMemory(dir, entry, before) {
+  if (!entry.msgId) throw new Error('提交索引缺少消息 ID');
+  return withIndexLock(dir, () => {
+    if (before && before === cacheStamp(dir)) return appendMemory(dir, entry);
+    const rows = readMemory(dir);
+    const pos = rows.findIndex(r => r.msgId === entry.msgId);
+    if (pos === -1) return appendMemory(dir, entry);
+    rows[pos] = entry;
+    writeMemory(dir, rows);
+  });
+}
+
+export function removeMemory(dir, msgId) {
+  return withIndexLock(dir, () => {
+    const rows = readMemory(dir);
+    const kept = rows.filter(e => e.msgId !== msgId);
+    if (kept.length < rows.length) writeMemory(dir, kept);
+    return rows.length - kept.length;
+  });
 }
 
 export function cacheExists(dir) { return fs.existsSync(path.join(dir, 'index.jsonl')); }
 
-function cacheStamp(dir) {
+export function cacheStamp(dir) {
   const s = fs.statSync(path.join(dir, 'index.jsonl'), { bigint: true, throwIfNoEntry: false });
   return s && `${s.ino}:${s.mtimeNs}:${s.size}`;
 }
@@ -376,7 +412,7 @@ function cacheStamp(dir) {
  * 从 KOOK 全量重建缓存。只有完整分页结束后才原子替换 index.jsonl；
  * 中途网络失败不会破坏旧缓存。id 永远等于 msgId，因此换机/重建后定位不变。
  */
-export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dryRun = false, allowEmpty = false } = {}) {
+export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dryRun = false, allowEmpty = false, expectedPreview } = {}) {
   if (![pageSize, maxPages].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('分页参数必须是正整数');
   const previous = cacheStamp(dir);
   const state = readState(dir);
@@ -431,8 +467,23 @@ export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dr
     non_memory: nonMemory, failed: errors.length, errors: errors.slice(0, 10),
     cache: path.join(dir, 'index.jsonl'), dryRun, committed: false,
   };
+  const revision = previewRevision(seen, channels, previous);
+  if (!errors.length && (dryRun || expectedPreview)) {
+    try {
+      // Compare using readMemory's defaults for legacy records.
+      const local = readMemory(dir);
+      const comparable = rows.map(row => ({
+        kind: 'memory', bank: 'default', factType: 'world', entities: [], links: [], proofCount: 1, ...row,
+      }));
+      summary.diff = compareIndex(local, comparable);
+    } catch {
+      summary.diff = null;
+      summary.diffError = '本地索引不可解析，无法按 ID 对账。重建前会备份原文件。';
+    }
+  }
   let reason = '';
   if (errors.length) reason = `${errors.length} 条记忆解密或解析失败，请检查密钥和消息`;
+  else if (expectedPreview !== undefined && revision !== expectedPreview) reason = '频道或索引已变化，请重新预检';
   else if (cacheStamp(dir) !== previous) reason = '重建期间缓存已改变，请重试';
   else if (!rows.length && previous && !allowEmpty && fs.statSync(summary.cache).size > 0) {
     reason = '远端未读到记忆。确认频道确实为空后才可设置 allowEmpty=true';
@@ -441,15 +492,40 @@ export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dr
     summary.ok = false;
     summary.error = `${reason}，旧缓存未改动`;
   }
-  if (dryRun) return summary;
+  if (dryRun) return { ...summary, previewId: summary.ok ? revision : undefined };
   if (!summary.ok) {
     diag(dir, 'rebuild_failed', { scanned: seen.size, failed: errors.length, reason });
     throw new Error(summary.error);
   }
-  writeMemory(dir, rows);
-  writeState(dir, { ...readState(dir), channelId: channels[0], channels, lastRebuildAt: new Date().toISOString(), cacheCount: rows.length });
-  diag(dir, 'rebuild', { channels: channels.length, scanned: seen.size, imported: rows.length, failed: 0 });
-  return { ...summary, committed: true };
+  return withIndexLock(dir, () => {
+    if (cacheStamp(dir) !== previous) throw new Error('提交前缓存已改变，旧缓存未改动');
+    const current = readState(dir);
+    if (previous && expectedPreview) {
+      const index = fs.readFileSync(summary.cache, 'utf8');
+      summary.backup = saveRecovery(dir, key, 'index', { index, state: current });
+      if (readRecovery(dir, key, summary.backup).data.index !== index) throw new Error('备份校验失败，旧缓存未改动');
+    }
+    writeMemory(dir, rows);
+    writeState(dir, { ...current, channelId: channels[0], channels, lastRebuildAt: new Date().toISOString(), cacheCount: rows.length });
+    diag(dir, 'rebuild', { channels: channels.length, scanned: seen.size, imported: rows.length, failed: 0 });
+    return { ...summary, committed: true };
+  });
+}
+
+export function saveRecovery(dir, key, type, data) {
+  const id = type + '-' + Date.now() + '-' + randomBytes(6).toString('hex');
+  const folder = path.join(dir, 'recovery');
+  fs.mkdirSync(folder, { mode: 0o700, recursive: true });
+  writePrivate(path.join(folder, id + '.kmb'), encryptBody(JSON.stringify({ id, type, data }), key));
+  return id;
+}
+
+export function readRecovery(dir, key, id) {
+  if (!/^(index|memory)-\d+-[a-f0-9]{12}$/.test(id)) throw new Error('备份编号无效');
+  const encrypted = fs.readFileSync(path.join(dir, 'recovery', id + '.kmb'), 'utf8');
+  const archive = JSON.parse(decryptBody(encrypted, key));
+  if (archive.id !== id) throw new Error('备份编号不一致');
+  return archive;
 }
 
 export function scoreEntry(entry, terms, tagFilters, now = Date.now()) {
@@ -524,7 +600,6 @@ export function defenseApply(cfg, input) {
 export function diag(dir, event, fields = {}) {
   try {
     const file = path.join(dir, 'diag.jsonl');
-    if (fs.existsSync(file) && fs.statSync(file).size > 1024 * 1024) fs.writeFileSync(file, '');
-    fs.appendFileSync(file, JSON.stringify({ ts: Date.now(), event, ...fields }) + '\n', { mode: 0o600 });
+    appendPrivate(file, JSON.stringify({ ts: Date.now(), event, ...fields }) + '\n', 1024 * 1024);
   } catch { /* 日志永不致命 */ }
 }

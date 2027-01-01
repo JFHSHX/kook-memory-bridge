@@ -28,7 +28,7 @@ try {
     await page.waitForSelector(`a[href="#${name}"][aria-current]`, { state: 'attached' });
   };
   const total = page.locator('a[href="#library"] small');
-  const initialText = '演示回归 <b>原样显示</b>';
+  const initialText = '演示回归 <b>原样显示</b>' + '长文回放'.repeat(26) + '尾部关键字';
   await page.goto(address);
   await page.fill('#login input', token);
   await page.click('#login button');
@@ -42,10 +42,22 @@ try {
   await action('plus');
   assert.equal(await page.innerText('#scale'), '120%');
   await navigate('recall');
+  await page.fill('#ask textarea', 'KOOK 记忆库现在是 0.4.1 吗？');
+  await page.click('#ask .primary');
+  await page.waitForSelector('#answers h3');
+  assert.match(await page.innerText('#answers'), /当前运行版本 · v\d+\.\d+\.\d+/);
+  assert.doesNotMatch(await page.innerText('#answers'), /0\.4\.1/);
   await page.fill('#ask textarea', '为什么关闭 Embedding？');
   await page.click('#ask .primary');
   await page.locator('.trace summary').last().click();
   assert.match(await page.innerText('.trace pre'), /<kook_memory>/);
+  await page.selectOption('#ask [name=mode]', 'simulate');
+  await page.click('#ask .primary');
+  await page.getByText(/DSH 模拟 · HTTP/).waitFor();
+  await page.click('#ask .primary');
+  await page.getByText(/本轮不重复注入/).waitFor();
+  await page.selectOption('#ask [name=mode]', 'related');
+  await page.click('#ask .primary');
   await page.locator('.trace summary').first().click();
   await page.locator('.trace-row').first().click();
   await action('locate');
@@ -56,15 +68,25 @@ try {
   await action('add');
   await page.fill('#write textarea', initialText);
   await page.fill('#write [name=privateTags]', '#project/星座');
+  await page.click('#write details.validity summary');
+  await page.fill('#write [name=stateKey]', 'atlas/database');
   await page.click('#write .primary');
   await page.waitForSelector('dialog', { state: 'hidden' });
-  await page.getByText(initialText, { exact: true }).click();
+  await page.fill('#query', '尾部关键字');
+  await page.waitForFunction(() =>
+    document.querySelector('#results .summary-line')?.innerText.includes('共 1 条'),
+  );
+  await page.locator('#results .row-main').first().click();
+  await page.waitForSelector('dialog .prose');
+  assert.equal(await page.innerText('dialog .prose'), initialText);
   assert.equal(await total.innerText(), String(count + 1));
   assert.equal(await page.locator('dialog .prose b').count(), 0);
   await action('edit');
+  assert.equal(await page.inputValue('#write [name=stateKey]'), 'atlas/database');
   await page.fill('#write textarea', '演示回归已修改。');
   await page.click('#write .primary');
   await page.waitForSelector('dialog', { state: 'hidden' });
+  await page.fill('#query', '');
   await page.getByText('演示回归已修改。', { exact: true }).click();
   await action('delete');
   await action('forget');

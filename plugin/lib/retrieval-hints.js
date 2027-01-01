@@ -94,6 +94,19 @@ export const HINT_PROMPT = [
   'purpose 选 decision、preference、constraint 或 event。仅原文明确废弃或终止时写 status=superseded 或 ended。仅明确到期时写 ISO validUntil。',
 ].join('\n');
 
+export function isoInstant(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return;
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp) || new Date(value.slice(0, 10)).toISOString().slice(0, 10) !== value.slice(0, 10)) return;
+  return new Date(timestamp).toISOString();
+}
+
+export function stateKey(value) {
+  const key = typeof value === 'string' && fold(value);
+  if (key && key.length <= 96 && /^[\p{L}\p{N}_.-]+(?:\/[\p{L}\p{N}_.-]+){1,3}$/u.test(key) &&
+      !redactSecrets(key).hits.length) return key;
+}
+
 export function normalizeHints(input, text) {
   if (!input || typeof input !== 'object') return undefined;
   const evidence = fold(text);
@@ -106,6 +119,9 @@ export function normalizeHints(input, text) {
   if (topics.length) hints.topics = topics;
   if (['decision', 'preference', 'constraint', 'event'].includes(input.purpose)) hints.purpose = input.purpose;
   if (['superseded', 'ended'].includes(input.status)) hints.status = input.status;
+  const slot = stateKey(input.stateKey), from = isoInstant(input.validFrom);
+  if (slot) hints.stateKey = slot;
+  if (from) hints.validFrom = from;
   if (typeof input.validUntil === 'string' && /^\d{4}-\d\d-\d\dT/.test(input.validUntil)
       && Number.isFinite(Date.parse(input.validUntil))) hints.validUntil = new Date(input.validUntil).toISOString();
   return Object.keys(hints).length ? hints : undefined;
@@ -113,5 +129,6 @@ export function normalizeHints(input, text) {
 
 export function isInactive(entry, now = Date.now()) {
   const hints = entry.retrieval;
-  return hints?.status === 'superseded' || hints?.status === 'ended' || Date.parse(hints?.validUntil) <= now;
+  return hints?.status === 'superseded' || hints?.status === 'ended'
+    || Date.parse(hints?.validFrom) > now || Date.parse(hints?.validUntil) <= now;
 }

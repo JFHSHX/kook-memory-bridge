@@ -2,6 +2,8 @@ import { searchKookMemory } from './search.js';
 import { readMemory } from './core.js';
 import { activeDirectives, resolveBankConfig } from './banks.js';
 import { buildReflectPrompt, validateCitations } from './llm.js';
+import { queryView } from './fact-state.js';
+import { runtimeQuestion, runtimeReply } from './identity.js';
 
 const idOf = entry => String(entry.id || entry.msgId);
 const unique = entries => [...new Map(entries.map(entry => [idOf(entry), entry])).values()];
@@ -31,8 +33,11 @@ export function createDecisionModel(client) {
 
 export async function runReflectAgent({
   cfg, dir, question, bank = 'default', limit = 6, maxTokens = 3000, tags = [], client,
-  maxIterations = 10, decisionModel = false,
+  maxIterations = 10, decisionModel = false, view, asOf,
 }) {
+  if (runtimeQuestion(question, { tags, view, asOf })) return runtimeReply();
+  const resolved = queryView({ query: question, view, asOf, forAnswer: true });
+  const limits = { forAnswer: true, view: asOf ? 'auto' : resolved, asOf, tags };
   const rows = readMemory(dir);
   const toolTrace = [];
   const decisions = [];
@@ -49,9 +54,9 @@ export async function runReflectAgent({
     seenQueries.add(query);
     const searchLimit = Math.max(1, Math.min(20, Number(limit) || 6));
     const [mm, obs, raw] = await Promise.all([
-      searchKookMemory(cfg, dir, { entries: rows, query, bank, kinds: ['mental_model'], limit: searchLimit, maxTokens: 3000 }),
-      searchKookMemory(cfg, dir, { entries: rows, query, bank, kinds: ['observation'], limit: searchLimit, maxTokens: 3000 }),
-      searchKookMemory(cfg, dir, { entries: rows, query, bank, kinds: ['memory'], limit: searchLimit, maxTokens }),
+      searchKookMemory(cfg, dir, { ...limits, entries: rows, query, bank, kinds: ['mental_model'], limit: searchLimit, maxTokens: 3000 }),
+      searchKookMemory(cfg, dir, { ...limits, entries: rows, query, bank, kinds: ['observation'], limit: searchLimit, maxTokens: 3000 }),
+      searchKookMemory(cfg, dir, { ...limits, entries: rows, query, bank, kinds: ['memory'], limit: searchLimit, maxTokens }),
     ]);
     mentalModels = unique([...mentalModels, ...mm.results.map(x => x.entry)]);
     observations = unique([...observations, ...obs.results.map(x => x.entry)]);

@@ -5,7 +5,7 @@ import { resolveBankConfig } from './banks.js';
 import { observationsAreStale } from './consolidation.js';
 import { groupMentalModels, isMentalModelStale } from './mental-models.js';
 import { lowValueAutoFactReason } from './capture-quality.js';
-import { isInactive } from './retrieval-hints.js';
+import { selectView, queryView } from './fact-state.js';
 import { withCachedHints } from './hint-cache.js';
 import { selectInjectionResults } from './injection-quality.js';
 import { localPlan, planQuery } from './query-plan.js';
@@ -15,9 +15,8 @@ import { createEmbeddingProvider, createReranker, embedWithCache, embeddingInput
 export function searchableEntries(rows, args = {}) {
   const bank = args.bank || 'default';
   const { enableObservations } = resolveBankConfig(rows, bank);
-  const all = rows.filter(row => {
-    if ((row.bank || 'default') !== bank) return false;
-    if (args.injection && isInactive(row, args.now)) return false;
+  const scoped = rows.filter(row => (row.bank || 'default') === bank);
+  const all = selectView(scoped, args).filter(row => {
     if (args.injection && row.tags?.includes('#auto-capture')) {
       if (row.metadata?.extractionFallback || lowValueAutoFactReason(row.text)) return false;
     }
@@ -29,15 +28,9 @@ export function searchableEntries(rows, args = {}) {
     if (row.kind === 'observation' && (!enableObservations || observationsAreStale(row, facts))) return false;
     return true;
   });
-  if (args.kinds?.includes('mental_model')) {
-    for (const model of groupMentalModels(all)) {
-      if (model.text === '（尚未生成）' || isMentalModelStale(model, candidates)) continue;
-      candidates.push(model);
-    }
-  }
   // 仅有明确纠正或终止记录才停用旧版本，手动检索仍可查阅历史。
   const superseded = new Set();
-  if (args.injection) {
+  if (queryView(args) !== 'history') {
     for (const obs of candidates) {
       if (obs.kind !== 'observation' || !Array.isArray(obs.payload?.history)) continue;
       for (const h of obs.payload.history) {
@@ -49,6 +42,12 @@ export function searchableEntries(rows, args = {}) {
     }
   }
   const current = superseded.size ? candidates.filter(row => !superseded.has(String(row.id || row.msgId))) : candidates;
+  if (args.kinds?.includes('mental_model')) {
+    for (const model of groupMentalModels(all)) {
+      if (model.text === '（尚未生成）' || isMentalModelStale(model, current)) continue;
+      current.push(model);
+    }
+  }
   return filterCandidates(current, args.query, { ...args, bank, tags: args.tag ?? args.tags }).filtered;
 }
 
@@ -59,7 +58,8 @@ export async function searchKookMemory(cfg, dir, args = {}) {
   const maxTokens = Number(args.maxTokens || 4096);
   const candidateLimit = Math.max(limit, Math.min(300, Number(args.candidateLimit) || 300));
   const rows = Array.isArray(args.entries) ? args.entries : readMemory(dir);
-  let entries = searchableEntries(withCachedHints(dir, rows, bank), args);
+  const viewStats = {};
+  let entries = searchableEntries(withCachedHints(dir, rows, bank), { ...args, viewStats });
   const modelQuery = withoutTags(args.query);
   const options = {
     bank, factTypes: args.factTypes, kinds: args.kinds, now: args.now,
@@ -128,7 +128,7 @@ export async function searchKookMemory(cfg, dir, args = {}) {
   }
   results = packBudget(results, { maxTokens }).slice(0, limit);
   return {
-    ...base, results, embedding, embeddingMissing, reranker: rerankerName, planner, abstained,
+    ...base, results, viewStats, embedding, embeddingMissing, reranker: rerankerName, planner, abstained,
     note: [embeddingError, note].filter(Boolean).join('；'),
   };
 }

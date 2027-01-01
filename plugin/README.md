@@ -4,6 +4,8 @@ KOOK 唯一事实源的 Hindsight 风格记忆引擎。日期与公开标签明�
 
 ## 工具（14）
 
+在 MCP 客户端调用 `kook_status({"localOnly":true})` 可离线读取进程版本与本地索引计数。`kook_recall` 和 `kook_reflect` 支持 `view=current`、`view=history` 与 `asOf`。如何标注互斥事实、核实观察和恢复本地索引见[升级指南](../docs/runtime-and-evidence.md)。
+
 - 基础：`kook_status` / `kook_retain` / `kook_recall` / `kook_rebuild`
 - 管理：`kook_bank` / `kook_edit` / `kook_forget` / `kook_pin`
 - Hindsight：`kook_reflect` / `kook_consolidate` / `kook_mental_model` / `kook_directive`
@@ -20,6 +22,8 @@ retain 支持 `concise/verbose/custom/verbatim/chunks`；无 LLM 明确降级 ch
 DSH 默认只放入本轮有证据的记忆。摘要参与筛选，明文画像默认关闭。`autoInject=false` 可关闭自动注入。MCP 和 HTTP 调用 `kook_recall` 时加 `relevantOnly=true`，即可按同一套门槛获取片段。普通召回仍可用于查看历史。`kook_rebuild` 传 `dryRun=true` 可预检云端记录，保留本地索引。HTTP 监听非回环地址需配置 `httpToken` 或 `KOOK_HTTP_TOKEN`。
 
 ## 配置
+
+真实 HTTP 工作区在本机默认创建管理员令牌文件 `studio-admin.token`。已有 `httpToken` 或 `KOOK_HTTP_TOKEN` 时沿用原配置。可用 `httpReadToken` 或 `KOOK_HTTP_READ_TOKEN` 单独授权只读访问所有库。
 
 `~/.dsh/kook-memory/config.json`（0600，可用 `KOOK_MEMORY_HOME` 覆盖）：
 

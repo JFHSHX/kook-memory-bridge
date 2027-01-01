@@ -3,20 +3,50 @@ import { contentHash } from './documents.js';
 import { createLLMClient } from './llm.js';
 import { detectPromptInjection, redactSecrets } from './defense.js';
 import { readDerivedCache, writeDerivedCache } from './derived-cache.js';
-import { canonicalTag, HINT_PROMPT, normalizeHints } from './retrieval-hints.js';
+import { canonicalTag, HINT_PROMPT, normalizeHints, TAG_QUERY_ALIASES, containsTerm, fold } from './retrieval-hints.js';
 
 const file = dir => path.join(dir, 'retrieval-hints.json');
+const localFile = dir => path.join(dir, 'local-keywords.json');
 const key = row => contentHash(JSON.stringify([
   row.bank || 'default', row.id || row.msgId, row.text, row.tags, row.privateTags, row.metadata?.editedAt,
 ]));
 
-export function withCachedHints(dir, rows, bank) {
+// Only explicit human edits can group facts into exclusive state slots.
+function cachedHints(input, text) {
+  const hints = normalizeHints(input, text);
+  if (!hints) return;
+  delete hints.stateKey;
+  delete hints.validFrom;
+  return Object.keys(hints).length ? hints : undefined;
+}
+
+function localHints(row) {
+  const text = fold(row.text);
+  const terms = (row.entities || []).map(entity => entity.name || entity);
+  const topics = [];
+  for (const [topic, aliases] of Object.entries(TAG_QUERY_ALIASES)) {
+    const word = [topic, ...aliases].find(term => containsTerm(text, term));
+    if (word) {
+      terms.push(word);
+      topics.push('#topic/' + topic);
+    }
+  }
+  // Keep identifiers grounded in the original text. Never infer dates, status or synonyms.
+  for (const name of row.text.match(/[a-zA-Z][a-zA-Z0-9_.-]{2,31}/g) || []) {
+    if (/[A-Z0-9_.-]/.test(name) && !/^https?$/i.test(name)) terms.push(name.replace(/[.-]+$/, ''));
+  }
+  return normalizeHints({ keywords: terms, topics }, row.text);
+}
+
+export function withCachedHints(dir, rows, bank, { includeLocal = true } = {}) {
   if (!dir) return rows;
   const { entries } = readDerivedCache(file(dir));
-  if (!Object.keys(entries).length) return rows;
+  const local = includeLocal ? readDerivedCache(localFile(dir)).entries : {};
+  if (!Object.keys(entries).length && !Object.keys(local).length) return rows;
   return rows.map(row => {
     if (row.retrieval || (row.bank || 'default') !== bank) return row;
-    const retrieval = normalizeHints(entries[key(row)], row.text);
+    const id = key(row);
+    const retrieval = cachedHints(entries[id], row.text) || cachedHints(local[id], row.text);
     return retrieval ? { ...row, retrieval } : row;
   });
 }
@@ -42,12 +72,22 @@ export function tagInventory(rows, bank) {
 }
 
 // 回填只操作本地派生文件。默认不发请求。每批独立持久化，失败重跑可跳过已完成项。
-export async function enrichHints(cfg, dir, rows, { bank = 'default', apply = false, limit = 20 } = {}) {
+export async function enrichHints(cfg, dir, rows, { bank = 'default', apply = false, limit = 20, local = false } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('limit 需要 1–200 之间的整数');
-  const missing = withCachedHints(dir, rows, bank).filter(row =>
+  const missing = withCachedHints(dir, rows, bank, { includeLocal: local }).filter(row =>
     (row.bank || 'default') === bank && (row.kind || 'memory') === 'memory' && !row.retrieval);
   const eligible = missing.filter(row => row.text && row.text.length <= 3000 && !row.metadata?.extractionFallback
     && !redactSecrets(row.text).hits.length && !detectPromptInjection(row.text).length);
+  if (local) {
+    const candidates = eligible.map(row => [row, localHints(row)]).filter(([, hints]) => hints);
+    const selected = candidates.slice(0, limit);
+    if (apply && selected.length) {
+      const entries = Object.fromEntries(selected.map(([row,hints]) => [key(row), hints]));
+      await writeDerivedCache(localFile(dir), { version: 1, entries });
+    }
+    return { mode: 'local', bank, preview: !apply, pending: candidates.length, skipped: missing.length - candidates.length,
+      selected: selected.length, saved: apply ? selected.length : 0 };
+  }
   const pending = eligible.slice(0, limit);
   const stats = { bank, preview: !apply, pending: eligible.length, skipped: missing.length - eligible.length,
     selected: pending.length, batches: Math.ceil(pending.length / 5), saved: 0, invalid: 0 };
@@ -67,7 +107,7 @@ export async function enrichHints(cfg, dir, rows, { bank = 'default', apply = fa
     const entries = {};
     for (const [index, row] of batch.entries()) {
       const matches = reply.items.filter(item => item?.index === index);
-      const hints = matches.length === 1 && normalizeHints(matches[0].retrieval, row.text);
+      const hints = matches.length === 1 && cachedHints(matches[0].retrieval, row.text);
       if (!hints?.keywords?.length && !hints?.aliases) { stats.invalid++; continue; }
       entries[key(row)] = hints;
       stats.saved++;

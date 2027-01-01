@@ -48,7 +48,7 @@ try {
   assert.equal(empty.index.present, false);
   assert.deepEqual(empty.memories, []);
   assert.deepEqual(fs.readdirSync(dir), []);
-  const body = '中文'.repeat(1000);
+  const body = '中文'.repeat(1000) + '可检索的末尾';
   writeMemory(dir, [
     ...Array.from({ length: 55 }, (_, i) => ({ id: String(i), ts: i + 1, text: body })),
     { id: 'other', text: 'other-bank-content', bank: 'b' },
@@ -63,6 +63,20 @@ try {
   assert.equal(data.memories.length, 56);
   assert.deepEqual(data.memories[0].sourceMemoryIds, ['50']);
   assert.equal(data.memories[1].text, body);
+  const compact = await snapshot('?projection=graph');
+  assert.equal(compact.headers.get('content-encoding'), 'gzip');
+  const graph = await compact.json();
+  assert.equal(graph.memories.length, 56);
+  assert.doesNotMatch(JSON.stringify(graph), /可检索的末尾|other-bank-content/);
+  const page = async body => (await fetch(url + '/v1/workspace/page', {
+    headers, method: 'POST', body: JSON.stringify(body),
+  })).json();
+  assert.deepEqual(await page({ query: '可检索的末尾', offset: 53, limit: 5 }),
+    { ok: true, total: 55, ids: ['1','0'], offset: 53, limit: 5 });
+  assert.equal((await page({ limit: 101 })).ok, false);
+  assert.equal((await page({ query: 'other-bank-content' })).total, 0);
+  assert.equal((await (await snapshot('?projection=detail&id=0')).json()).memory.text, body);
+  assert.equal((await snapshot('?projection=detail&id=other')).status, 422);
   const other = await (await snapshot('?bank=b')).json();
   assert.deepEqual(other.memories.map(m => m.id), ['other']);
   fs.writeFileSync(path.join(dir, 'index.jsonl'), 'broken-index\n');
@@ -74,3 +88,42 @@ try {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 console.log('✓ 控制台静态入口、同源与鉴权、空库、跨库过滤、长文及损坏索引');
+
+const real = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-auth-'));
+const workspace = { dir: real, cfg };
+const secure = createHttpServer({ workspace, tools: [...tools, { name: 'kook_rebuild', execute: () => ({ ok: true }) }],
+  readToken: 'read-test', port: 0 });
+try {
+  await assert.rejects(secure.start({ host: '0.0.0.0' }), /httpToken/);
+  await assert.rejects(createHttpServer({ workspace, tools, authToken: 'same', readToken: 'same' }).start(), /不同/);
+  const { url } = await secure.start();
+  const file = path.join(real, 'studio-admin.token');
+  const admin = fs.readFileSync(file, 'utf8').trim();
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const request = (route, role = 'read-test', body) => fetch(url + route, {
+    headers: { authorization: 'Bearer ' + role },
+    ...(body && { method: 'POST', body: JSON.stringify(body) }),
+  });
+  assert.equal((await fetch(url + '/v1/workspace')).status, 401);
+  assert.equal((await (await request('/v1/workspace')).json()).readOnly, true);
+  assert.equal((await (await request('/v1/workspace', admin)).json()).readOnly, false);
+  assert.equal((await request('/healthz')).status, 200);
+  assert.equal((await request('/v1/workspace/page', 'read-test', { query:'hello' })).status, 200);
+  assert.equal((await request('/v1/status')).status, 403);
+  for (const endpoint of ['/v1/retain', '/v1/tools/kook_retain', '/v1/tools/kook_forget', '/v1/recall']) {
+    assert.equal((await request(endpoint, 'read-test', {})).status, 403);
+  }
+  for (const endpoint of ['/v1/rebuild', '/v1/tools/kook_rebuild']) {
+    assert.equal((await request(endpoint, admin, {})).status, 422);
+    assert.equal((await request(endpoint, admin, { dryRun: true })).status, 200);
+  }
+  assert.equal((await request('/v1/retain', admin, { text: 'sample-body' })).status, 200);
+  const log = fs.readFileSync(path.join(real, 'diag.jsonl'), 'utf8');
+  assert.match(log, /http_operation.*kook_retain/);
+  assert.doesNotMatch(log, /read-test|sample-body/);
+  assert.equal(log.includes(admin), false);
+} finally {
+  await secure.stop();
+  fs.rmSync(real, { recursive: true, force: true });
+}
+console.log('✓ 本机默认登录、只读令牌、管理权限、预检门槛和审计脱敏');

@@ -12,7 +12,9 @@ Use Node.js 20 or later. Run `npm run demo` for an isolated, disposable sample o
 
 ![KOOK Memory graph with synthetic records](docs/studio.jpg)
 
-Explore linked records, inspect evidence, compare recall with filtered injection, or preview a channel rebuild. The UI is in Chinese. A connected workspace allows real edits and deletions. Keep the server on loopback and set `KOOK_HTTP_TOKEN` for authentication. See the [studio guide in Chinese](docs/studio.md).
+Explore linked records, inspect evidence, compare recall with a DSH simulation, or preview a channel rebuild. The UI is in Chinese. Real workspaces require login. On loopback, the server creates `studio-admin.token` in the data directory if no admin token is configured. Set `KOOK_HTTP_READ_TOKEN` separately for read-only access to all banks. See the [studio guide in Chinese](docs/studio.md).
+
+Call `kook_status({"localOnly":true})` to check the running MCP process. Run `node cli.js version` to identify the checkout on disk. Use `view=current` for active facts, `view=history` to inspect older records, or `asOf` with a timezone to evaluate effective dates. See the [upgrade guide in Chinese](docs/runtime-and-evidence.md).
 
 ## What works
 

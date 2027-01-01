@@ -71,6 +71,13 @@ const exactLong = selectInjectionResults([
   { id: 'exact', entry: { id: 'exact', text: longQuery, kind: 'memory' }, sources: { keyword: { score: 5, coverage: 1, matchedTerms: 1 } }, finalScore: 1 },
 ], { query: longQuery, reranker: 'rrf' });
 assert.equal(exactLong.results.length, 1, '完整精确短语仍可召回');
+const quoted = longQuery + '以及所需的厨具';
+const exactLookup = selectInjectionResults([
+  ...multiTermLong.results,
+  { ...exactLong.results[0], entry: { id: 'exact', text: quoted, kind: 'memory' } },
+], { query: quoted, explain: true });
+assert.deepEqual(exactLookup.results.map(item => item.entry.id), ['exact']);
+assert.equal(exactLookup.stats.excluded[0].reason, 'partial');
 console.log('✓ 长查询单词条拒识/多词条与完整精确短语放行');
 
 const rawA = { id: 'a', entry: { id: 'a', text: '事实 A', kind: 'memory' }, finalScore: 0.8, sources: {} };

@@ -4,6 +4,12 @@
 
 KOOK 加密长期记忆引擎，参考 [Hindsight](https://github.com/hindsightai/hindsight) 的检索与证据筛选。**KOOK 保存加密记忆，本地索引和向量可以重建**。日期和公开标签以明文展示，正文、私有标签与检索提示使用 AES-256-GCM。
 
+## 确认运行版本
+
+在当前 MCP 会话调用 `kook_status({"localOnly":true})` 查看实际进程的 `version`、索引分类和注入上限。运行 `node cli.js version` 查看该目录的代码版本。两者不同请核对 MCP 的启动路径并重启对应进程。历史发布记录只能说明当时发布过什么。
+
+见[当前开发版交接与验收](docs/runtime-and-evidence.md)，包含事实时效、观察核实、对账、备份和离线评测。
+
 ## 本地控制台
 
 使用 Node.js 20 或更高版本。在仓库根目录运行以下命令之一，然后打开 [本机控制台](http://127.0.0.1:8787/)。
@@ -20,7 +26,7 @@ KOOK_MEMORY_HOME="$HOME/.dsh/kook-memory" npm start  # 指定真实数据目录
 - 用「召回调试」检查回答前可能注入的片段，展开未返回的候选查看筛选原因。
 - 在「数据同步」先预检频道，确认可解密条数后再决定是否重建全部库的本地索引。
 
-控制台可以读写真实记忆。默认只监听本机，可设置 `KOOK_HTTP_TOKEN` 开启登录。详见[连接已有记忆库、权限与诊断](docs/studio.md)。
+真实工作区默认需要登录。本机首次启动时如未配置 `KOOK_HTTP_TOKEN` 或 `httpToken`，请从数据目录的 `studio-admin.token` 读取管理员令牌。可以另设 `KOOK_HTTP_READ_TOKEN` 用于只读浏览。详见[连接已有记忆库、权限与诊断](docs/studio.md)。
 
 ## 关闭 embedding 后的检索
 

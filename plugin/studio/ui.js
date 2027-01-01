@@ -41,11 +41,6 @@ export const tagsOf = (row) => [
 ];
 export const entityName = (entity) => (typeof entity === 'string' ? entity : entity.name || entity.canonical);
 export const entitiesOf = (row) => [...new Set((row.entities || []).map(entityName).filter(Boolean))];
-export const matches = (row, query) =>
-  !query.trim() ||
-  [row.text, ...tagsOf(row), ...entitiesOf(row), row.id, row.context, ...(row.retrieval?.keywords || [])].some(
-    (value) => value && value.toLowerCase().includes(query.trim().toLowerCase()),
-  );
 
 export function notice(message, problem = false) {
   const el = document.createElement('div');
@@ -71,10 +66,24 @@ export function tags(row, limit = Infinity) {
   );
 }
 
+export const stateLabels = {
+  unverified: '待核实',
+  stale: '证据变动',
+  superseded: '已替换',
+  inactive: '已失效',
+  future: '未生效',
+  conflict: '状态冲突',
+  outside: '时点以外',
+  release: '历史发布',
+};
+export function stateBadge(row) {
+  const label = stateLabels[row.state] || (row.origin === 'reviewed' && '人工核实');
+  return label ? `<span class="chip state-chip">${esc(label)}</span>` : '';
+}
 export function memoryRow(row, badge = '', condensed = false) {
   return `<article class="memory-row ${condensed ? 'compact' : ''}">
     <button type="button" class="row-main" data-action="memory" data-value="${esc(row.id)}">
-      <span class="meta">${typeLabel(row)}${row.inactive ? '<span class="chip">已失效</span>' : ''}
+      <span class="meta">${typeLabel(row)}${stateBadge(row)}
         ${badge}<time>${time(row.ts, !condensed)}</time></span>
       <span class="excerpt">${esc(row.text)}</span>
     </button>${condensed ? '' : `<div class="chips">${tags(row, 4)}</div>`}

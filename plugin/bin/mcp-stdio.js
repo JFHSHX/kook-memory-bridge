@@ -22,4 +22,5 @@ rl.on('line', line => {
     process.stderr.write(`MCP 处理失败: ${error?.stack || error}\n`);
   });
 });
-rl.on('close', () => { queue.finally(() => process.exit(0)); });
+// Let Node drain stdout, including large tools/list responses sent just before EOF.
+rl.on('close', () => { queue.finally(() => process.stdout.end()); });

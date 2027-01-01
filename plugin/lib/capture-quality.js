@@ -52,7 +52,7 @@ export function factScope(entry) {
   return JSON.stringify([
     entry.bank || 'default', entry.factType || 'world', entry.occurredStart, entry.occurredEnd, entry.context || null,
     tags(entry.tags || ['#fact']), tags(entry.privateTags), tags(hints.topics), sorted(hints.keywords), aliases,
-    hints.purpose, hints.status, hints.validUntil, sorted(entry.scope), custom,
+    hints.purpose, hints.status, hints.validUntil, hints.stateKey, hints.validFrom, sorted(entry.scope), custom,
     sorted((entry.entities || []).map(e => JSON.stringify([e.type, e.canonical || e.name || e]))),
     sorted(links.map(link => JSON.stringify([link.type, link.target, link.weight]))),
   ]);
