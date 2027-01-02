@@ -3,6 +3,7 @@ import { readMemory } from './core.js';
 import { searchMemories, applyBoosts, packBudget, filterCandidates, withoutTags, preferObservations } from './retrieval.js';
 import { resolveBankConfig } from './banks.js';
 import { observationsAreStale } from './consolidation.js';
+import { managedTopic } from './topic-evidence.js';
 import { groupMentalModels, isMentalModelStale } from './mental-models.js';
 import { lowValueAutoFactReason } from './capture-quality.js';
 import { selectView, queryView } from './fact-state.js';
@@ -44,7 +45,8 @@ export function searchableEntries(rows, args = {}) {
   const current = superseded.size ? candidates.filter(row => !superseded.has(String(row.id || row.msgId))) : candidates;
   if (args.kinds?.includes('mental_model')) {
     for (const model of groupMentalModels(all)) {
-      if (model.text === '（尚未生成）' || isMentalModelStale(model, current)) continue;
+      if (args.injection && managedTopic(model) && !args.topicOverview) continue;
+      if (model.text === '（尚未生成）' || isMentalModelStale(model, current, args.asOf ? Date.parse(args.asOf) : args.now)) continue;
       current.push(model);
     }
   }

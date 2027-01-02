@@ -10,6 +10,7 @@ import {
   closeDialog,
   splitFields,
   time,
+  num,
 } from './ui.js';
 import {
   pages,
@@ -22,6 +23,7 @@ import {
   memoryForm,
   detail,
   formFooter,
+  diagnosticCounts,
 } from './views.js';
 import { mountGraph } from './graph.js';
 
@@ -45,6 +47,7 @@ let writing = false;
 let trail = [];
 let inspection = 0;
 let listRequest = 0;
+let maintenance;
 document.documentElement.dataset.theme = state.theme;
 
 function showLogin(message = '') {
@@ -54,6 +57,7 @@ function showLogin(message = '') {
   graph = null;
   closeDialog();
   trail = [];
+  maintenance = null;
   state.data = state.answer = state.ask = state.preview = state.lastSimulation = null;
   $('#notifications').replaceChildren();
   $('#app').innerHTML = `<section class="gate"><form id="login" class="panel">
@@ -104,6 +108,7 @@ function resetList() {
 }
 function render() {
   inspection++;
+  maintenance = null;
   graph?.destroy();
   graph = null;
   if (!state.data) return;
@@ -250,11 +255,15 @@ async function inspect(type, value, back = false) {
     html = detail(row, state);
   } else if (type === 'model') {
     const m = d.models.find((m) => m.modelId === value);
-    const basedOn = d.memories.filter((row) => m.basedOn.includes(row.id));
+    const basedOn = m.basedOn.map((id) => d.memories.find((row) => row.id === id)).filter(Boolean);
     html = `<div class="form-body details">
       <h2>${esc(m.name)}</h2><p class="muted">${esc(m.question)}</p>
       <div class="prose">${esc(m.text)}</div><small>最近刷新　${time(m.lastRefreshedAt, true)}</small>
-      ${d.readOnly ? '' : d.features.llm ? button('refresh-model', 'refresh-cw', '刷新模型', 'secondary', value) : '<small>配置语言模型后可刷新摘要。</small>'}
+      ${m.managed ? '<small>自动摘要由「维护主题」更新。删除后，符合条件的主题可在维护时重新创建。</small>' : ''}
+      ${d.readOnly ? '' : `<div class="toolbar">${m.managed
+        ? ''
+        : d.features.llm ? button('refresh-model', 'refresh-cw', '刷新模型', 'secondary', value) : '<small>配置语言模型后可刷新摘要。</small>'}
+      ${button('delete-model', 'trash', '删除模型', 'secondary', value)}</div>`}
       <h3>引用证据 · ${basedOn.length}</h3>${basedOn.map((row) => memoryRow(row, '', true)).join('')}</div>`;
   } else {
     const item = directory(d.memories, type).find(
@@ -290,12 +299,13 @@ function showBanks() {
   );
 }
 function confirmAction(title, desc, action, caption, value = '') {
+  const destructive = ['forget', 'apply-delete-model'].includes(action);
   dialog(
     title,
     `<div class="form-body"><p class="prose">${esc(desc)}</p></div>
     ${action === 'forget' ? '<label class="backup-choice"><input id="backup" type="checkbox" checked> 删除前保存本机加密副本</label>' : ''}
     <div class="actions"><button class="secondary" data-action="close">取消</button>
-    <button class="${action === 'forget' ? 'destructive' : 'primary'}" data-action="${action}" data-value="${esc(value)}">${caption}</button></div>`,
+    <button class="${destructive ? 'destructive' : 'primary'}" data-action="${action}" data-value="${esc(value)}">${caption}</button></div>`,
   );
 }
 
@@ -306,6 +316,7 @@ async function runAction(name, el, value) {
       return connect();
     case 'close':
       inspection++;
+      maintenance = null;
       return closeDialog();
     case 'back': {
       trail.pop();
@@ -526,18 +537,22 @@ async function runAction(name, el, value) {
         superseded: '已被替换',
         conflict: '有冲突',
         future: '尚未生效',
+        incomplete: '分块不全',
+        changed: '支持事实已变化',
+        insufficient: '支持事实不足',
       };
       dialog(
         '检查覆盖范围',
         `<div class="form-body details">
         <p>${s.models} 个模型中有 ${s.ready} 个可用于检索。共享范围内有 ${s.sharedFacts} 条事实和 ${s.activeObservations} 条有效观察。</p>
         <small>全库另有 ${s.unverified} 条观察待核实，${s.staleObservations} 条观察已失效。</small>
+        ${plan.diagnostics ? diagnosticCounts(plan.diagnostics) : ''}
         ${plan.existing
           .map(
             (
               m,
             ) => `<div><strong>${esc(d.models.find((r) => r.modelId === m.modelId)?.name || m.modelId)}</strong>
-          <p>${m.scoped ? '按标签' : '全库'} · ${m.scopeFacts} 条候选事实 · ${m.references} 条引用</p>
+          <p>${m.managed ? '自动摘要 · ' : ''}${m.scoped ? '按标签' : '全库'} · ${m.scopeFacts} 条候选事实 · ${m.references} 条引用</p>
           <small>${
             Object.entries(m.reasons)
               .map(([k, n]) => esc(labels[k] || k) + ' ' + n)
@@ -551,6 +566,45 @@ async function runAction(name, el, value) {
       </div>`,
       );
       break;
+    }
+    case 'maintain-models': {
+      if (d.readOnly) return;
+      const ticket = ++inspection;
+      const plan = await api('tools/kook_mental_model', { action: 'maintain', bank: d.bank, dryRun: true });
+      if (ticket !== inspection || d !== state.data || state.page !== 'models') return;
+      maintenance = plan.preview && plan.planId ? { data: d, id: plan.planId } : null;
+      const actions = { create: '新增', refresh: '更新', skip: '跳过' };
+      const reasons = {
+        new: '新主题', changed: '支持事实已变化', current: '已是最新', insufficient: '支持事实不足',
+        incomplete: '分块不全', budget: '达到本次维护上限', conflict: '已有同标识模型',
+      };
+      const ready = maintenance && plan.items.some(({ action }) => ['create', 'refresh'].includes(action));
+      dialog(
+        '维护主题',
+        `<div class="form-body details">
+          <p>从有效的共享事实中摘录摘要，无需语言模型。每次最多新增或更新 3 个主题。手动模型和历史观察会保留原样。</p>
+          <small>自动维护调度${plan.automatic ? '已开启' : '未开启'}。</small>
+          ${plan.items.length ? `<ul class="diagnostic-list">${plan.items.map(item => `<li>
+            <strong>${esc(item.tag || '公开标签未知')}</strong>
+            <p>${esc(actions[item.action] || item.action)} · ${esc(reasons[item.reason] || item.reason)}</p>
+            <small>${num(item.facts)} 条事实 · ${num(item.documents)} 份文档</small>
+          </li>`).join('')}</ul>` : '<p>当前库没有可维护的主题。</p>'}
+        </div>
+        <div class="actions"><button class="secondary" data-action="close">${ready ? '取消' : '关闭'}</button>
+          ${ready ? '<button class="primary" data-action="apply-maintenance">确认维护</button>' : ''}</div>`,
+      );
+      break;
+    }
+    case 'apply-maintenance': {
+      if (d.readOnly || maintenance?.data !== d || state.page !== 'models' || !el.closest('dialog[open]')) return;
+      const expectedPlan = maintenance.id;
+      maintenance = null;
+      try {
+        return await commit('tools/kook_mental_model', { action: 'maintain', bank: d.bank, dryRun: false, expectedPlan }, '主题维护完成');
+      } catch (error) {
+        closeDialog();
+        throw error;
+      }
     }
     case 'new-model': {
       const proposal = value ? d.proposals?.[Number(value)] : null;
@@ -566,7 +620,20 @@ async function runAction(name, el, value) {
       break;
     }
     case 'refresh-model':
+      if (d.readOnly || d.models.find((model) => model.modelId === value)?.managed) return;
       return commit('tools/kook_mental_model', { action: 'refresh', modelId: value }, '模型刷新完成');
+    case 'delete-model': {
+      const model = d.models.find((model) => model.modelId === value);
+      if (d.readOnly || !model) return;
+      return confirmAction(
+        '删除这个模型？',
+        `将从频道和索引删除「${model.name}」及其分块。${model.managed ? '符合条件时，主题维护可重新创建摘要。' : ''}`,
+        'apply-delete-model', '确认删除', value,
+      );
+    }
+    case 'apply-delete-model':
+      if (d.readOnly || !d.models.some((model) => model.modelId === value)) return;
+      return commit('tools/kook_mental_model', { action: 'delete', modelId: value }, '已删除模型');
     case 'preview-recent':
     case 'preview': {
       state.preview = null;

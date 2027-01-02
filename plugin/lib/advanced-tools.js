@@ -21,6 +21,8 @@ import { validateCron } from './cron.mjs';
 import { withMessageLock } from './retain-lock.js';
 import { recordRevision } from './reconcile.js';
 import { clientDevice, deviceRows } from './devices.js';
+import { maintainTopics } from './topic-maintenance.js';
+import { managedTopic } from './topic-evidence.js';
 import { modelPlan } from './model-plan.js';
 
 const output = render => ({ schema: { type: 'object' }, render });
@@ -231,21 +233,22 @@ export function createAdvancedTools(cfg, dir) {
 
   const mentalModelTool = {
     name: 'kook_mental_model',
-    description: '心智模型。plan 离线诊断引用和主题候选，不写入或调用模型。list/get 读取，create 建立，refresh 需要 LLM，delete 删除。',
+    description: '心智模型。plan 离线诊断引用和主题候选。maintain 默认只预览，传 dryRun=false 和预览的 expectedPlan 才按共享事实维护摘录。list/get 读取，create 建立，refresh 需要 LLM，delete 删除。',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'plan', 'get', 'create', 'refresh', 'delete'] },
+        action: { type: 'string', enum: ['list', 'plan', 'maintain', 'get', 'create', 'refresh', 'delete'] },
         bank: { type: 'string' }, modelId: { type: 'string' }, msgId: { type: 'string' },
         name: { type: 'string' }, sourceQuery: { type: 'string' },
         tags: { type: 'array', items: { type: 'string' } }, scope: { type: 'array', items: { type: 'string' } },
+        dryRun: { type:'boolean', description:'maintain 默认仅预览' }, expectedPlan:{type:'string', description:'本次维护预览的 planId'},
         force: { type: 'boolean' }, full: { type: 'boolean' },
         schedule: { type: 'object', properties: scheduleFields, additionalProperties: false, description: '创建时指定，cron 使用 UTC' },
       },
       required: ['action'], additionalProperties: false,
     },
     output: output((_a, v) => text(v.ok
-      ? (v.action === 'plan' ? JSON.stringify(v, null, 2)
+      ? (['plan','maintain'].includes(v.action) ? JSON.stringify(v, null, 2)
         : v.action === 'list' ? `mental models: ${v.models.map(m => `${m.modelId}${m.stale ? '(stale)' : ''}`).join(', ') || '(空)'}`
         : `${v.action} ${v.modelId || ''}${v.refreshed === false ? '：无需刷新' : ''}\n${v.content || ''}`)
       : `失败: ${v.error || ''}`)),
@@ -254,6 +257,7 @@ export function createAdvancedTools(cfg, dir) {
     execute: async (args = {}) => {
       const action = args.action;
       const bank = args.bank || 'default';
+      if (action === 'maintain') return maintainTopics(cfg,dir,args);
       if (action === 'plan') {
         if (!cacheExists(dir)) throw new Error('没有本地索引，无法生成主题建议');
         return modelPlan(readMemory(dir), bank);
@@ -265,7 +269,7 @@ export function createAdvancedTools(cfg, dir) {
       const active = selectView(portable, { view: 'current', forAnswer: true });
       if (action === 'list') {
         return { ok: true, action, models: models.map(m => ({
-          modelId: m.modelId, msgId: m.msgId, name: m.payload?.name, stale: isMentalModelStale(m, active),
+          modelId: m.modelId, managed: managedTopic(m), msgId: m.msgId, name: m.payload?.name, stale: isMentalModelStale(m, active),
           lastMemorySeenAt: m.payload?.lastMemorySeenAt, schedule: m.payload?.schedule || {},
         })) };
       }
@@ -280,12 +284,15 @@ export function createAdvancedTools(cfg, dir) {
       if (!model) throw new Error('找不到 mental model；先 list 或 create');
       if (action === 'get') return { ok: true, action, modelId: model.modelId, msgId: model.msgId, content: model.text, stale: isMentalModelStale(model, active), model };
       if (action === 'delete') {
+        if (models.filter(m=>m.modelId===model.modelId).length!==1) throw new Error('模型主记录重复，请先核对频道');
         for (const target of rows.filter(e => e.bank === bank && e.modelId === model.modelId && (e.kind === 'mental_model' || (e.kind === 'document' && e.documentId === model.documentId)))) {
           await deletePersistedUnit(cfg, dir, target.msgId);
         }
         return { ok: true, action, modelId: model.modelId, msgId: model.msgId };
       }
       if (action !== 'refresh') throw new Error(`未知 action: ${action}`);
+      if (managedTopic(model)) throw new Error('摘录模型只允许使用 maintain 维护');
+      if (model.incomplete) throw new Error('模型主记录重复或分块异常，请先核对频道');
       if (!args.force && !isMentalModelStale(model, active)) return { ok: true, action, modelId: model.modelId, refreshed: false, content: model.text };
       const client = createLLMClient(cfg);
       if (!client.enabled) throw new Error('refresh 需要 LLM；list/get 可直接读取现有模型，未配置时不伪造刷新');

@@ -414,13 +414,48 @@ export function answerView(result, state) {
   );
 }
 
+const metric = (label, value) =>
+  `<div><small>${esc(label)}</small><strong>${value == null ? '—' : num(value)}</strong></div>`;
+
+export function diagnosticCounts({ channels, models, legacy, evidence }) {
+  const group = (title, values, labels) =>
+    values ? `<section class="diagnostic-group"><h3>${title}</h3><div class="metrics">${Object.entries(labels)
+      .map(([key, label]) => metric(label, values[key])).join('')}</div></section>` : '';
+  return [
+    group('模型分块', models, {
+      total: '模型总数', incomplete: '分块不全', orphanChunks: '无对应模型的分块',
+      ...(channels ? { split: '跨频道模型' } : {}),
+    }),
+    group('旧版记录', legacy, {
+      pages: 'Hindsight 页', observations: '旧观察', unverified: '旧观察待核实', issues: '有问题的页面',
+      gaps: '缺失分块编号', duplicates: '重复分块编号',
+    }),
+    group('观察证据', evidence, { unverified: '待核实', stale: '证据变动' }),
+  ].join('');
+}
+
+function channelDiagnostics(diagnostics) {
+  const roles = { memory: '主频道', mental: '心智频道', exp: '经验频道' };
+  const kinds = { memory: '原始记忆', observation: '观察', mental_model: '心智模型', document: '文档分块', directive: '指令' };
+  return `<section class="sync-diagnostics" aria-label="全量预检诊断">
+    <h3>按频道核对</h3>
+    ${diagnostics.channels?.length ? `<ul class="diagnostic-list">${diagnostics.channels.map(channel => `<li>
+      <strong>${esc((channel.roles || []).map(role => roles[role] || role).join(' / ') || '已配置频道')}</strong>
+      <div class="metrics">${metric('扫描', channel.scanned)}${metric('可导入', channel.imported)}${metric('失败', channel.failed)}${metric('普通消息', channel.nonMemory)}${metric('与当前路由不同', channel.offRoute)}</div>
+      <small>${Object.entries(channel.byKind || {}).map(([kind, count]) => esc(kinds[kind] || kind) + ' ' + num(count)).join(' · ') || '没有可归类的记录。'}</small>
+    </li>`).join('')}</ul>` : '<p>没有可显示的频道统计。</p>'}
+    <p class="muted">与当前路由不同表示消息存放在当前写入规则指定的频道之外。这个数字本身无法说明记录是否损坏。</p>
+    ${diagnosticCounts(diagnostics)}
+    <p class="muted">分块断号可能来自旧版分页或索引缺口，仅凭页号无法判断消息是否被删除。观察的来源可在详情中核对。</p>
+    <div class="toolbar">${button('inspect-state', 'eye', '核对观察', 'secondary', 'unverified')}</div>
+  </section>`;
+}
+
 function syncView(state) {
   const { data: d, preview } = state;
   const ready = preview?.ok && preview.previewId && preview.failed === 0 && preview.imported > 0;
   const diff = preview?.diff;
   const q = d.quality;
-  const metric = (label, value) =>
-    `<div><small>${label}</small><strong>${value == null ? '—' : num(value)}</strong></div>`;
   return `<h2>索引与频道</h2><p class="muted">${d.demo ? '演示使用临时模拟频道，退出服务后清空。' : '预检读取所有已配置频道，验证消息能否用当前密钥解密。'}</p>
   <section class="panel settings-panel">
     <h3>${icon('hard-drive')}本地索引</h3>
@@ -452,7 +487,8 @@ function syncView(state) {
         ? `<div class="metrics diff">${metric('仅云端', diff.added.count)}${metric('仅本地', diff.localOnly.count)}${metric('同 ID 更新', diff.updated.count)}${metric('未改变', diff.unchanged)}</div>
     <p>其中 ${num(diff.replacedChunks)} 个本地模型分块在频道有新版。确认后会先加密备份已有索引。${diff.duplicateLocalIds ? '本地重复 ID 数量为 ' + num(diff.duplicateLocalIds) : ''}</p>`
         : ''
-    }`
+    }
+    ${preview.diagnostics && preview.syncMode !== 'incremental' ? channelDiagnostics(preview.diagnostics) : ''}`
         : '<p>先预检，核对可导入数量后再重建。重建将替换所有记忆库的本地索引。</p>'
     }
     <div class="toolbar">${button('preview', 'scan-search', '预检频道', 'secondary')}${button('preview-recent', 'refresh-cw', '预检近期消息', 'secondary')}<button class="primary" data-action="rebuild" ${ready ? '' : 'disabled'}>${icon('refresh-cw', 16)}${preview?.syncMode === 'incremental' ? '合并近期消息' : '重建本地索引'}</button></div>
@@ -499,19 +535,19 @@ export function pageView(state) {
     body = listToolbar(state) + `<div id="results">${resultsView(state)}</div>`;
   } else if (state.page === 'models') {
     body =
-      `<div class="toolbar"><p class="muted">共 ${d.models.length} 个模型</p>${d.readOnly ? '' : button('model-plan', 'scan-search', '检查覆盖范围', 'secondary') + button('new-model', 'plus', '新建模型', 'secondary')}</div>` +
+      `<div class="toolbar"><p class="muted">共 ${d.models.length} 个模型</p>${d.readOnly ? '' : button('model-plan', 'scan-search', '检查覆盖范围', 'secondary') + button('maintain-models', 'refresh-cw', '维护主题', 'secondary') + button('new-model', 'plus', '新建模型', 'secondary')}</div>` +
       (d.models.length
         ? d.models
             .map(
               (m) => `<button class="panel model" data-action="model" data-value="${esc(m.modelId)}">
         <span class="badge-icon">${icon('brain-circuit', 22)}</span><span><strong>${esc(m.name)}</strong>
-        <small>${esc(m.question)}</small></span><small>${m.stale ? '待更新' : '已就绪'}</small>${icon('chevron-right')}</button>`,
+        <small>${esc(m.question)}</small></span><small>${m.managed ? '自动摘要 · ' : ''}${m.stale ? '待更新' : '已就绪'}</small>${icon('chevron-right')}</button>`,
             )
             .join('')
         : empty(
             'brain-circuit',
             '还没有心智模型',
-            '设定一个长期关注的问题，从相关记忆中持续生成摘要。刷新模型需要配置 LLM。',
+            '可维护公开标签下的主题，或新建一个关注长期问题的模型。手动模型刷新需要配置 LLM。',
           ));
   } else if (state.page === 'sync') body = syncView(state);
   else if (state.page === 'settings') body = settingsView(state);

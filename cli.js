@@ -21,6 +21,8 @@ const USAGE = `用法:
   node cli.js bank list|get|set [bank] [JSON配置]
   node cli.js reflect "问题" [bank] | consolidate [bank]
   node cli.js mental list|plan|get|create|refresh|delete [modelId] [sourceQuery]
+  node cli.js mental audit [bank] [--template 文件 | --manifest 文件 [--expected-plan ID]]    核查历史来源页
+  node cli.js mental maintain [bank] [--expected-plan ID]    预览共享主题，指定预览编号后执行
   node cli.js mental plan [bank]           本地检查模型覆盖范围，不刷新或创建模型
   node cli.js retain "本机工作目录" --device-scope device
   node cli.js recall "工作目录" --all-devices
@@ -37,6 +39,11 @@ async function main() {
   }
   const dataDir = process.env.KOOK_MEMORY_HOME || path.join(os.homedir(), '.dsh', 'kook-memory');
   const { __internals } = await import('./plugin/lib/index.js');
+  if (cmd === 'mental' && rest[0] === 'audit') {
+    const { legacyAudit } = await import('./standalone/legacy-audit.mjs');
+    console.log(JSON.stringify(await legacyAudit(dataDir,rest.slice(1),__internals.buildTools),null,2));
+    return;
+  }
   if (cmd.startsWith('recovery-')) {
     const { manageRecovery } = await import('./standalone/recovery.mjs');
     console.log(JSON.stringify(manageRecovery(dataDir, cmd, rest), null, 2));
@@ -159,6 +166,13 @@ async function main() {
     case 'reflect': return run('kook_reflect', { question: rest[0] || '', bank: rest[1] || 'default' });
     case 'consolidate': return run('kook_consolidate', { bank: rest[0] || 'default' });
     case 'mental':
+      if (rest[0] === 'maintain') {
+        rest.shift();
+        const bank = rest[0] && !rest[0].startsWith('--') ? rest.shift() : 'default';
+        if (!rest.length) return run('kook_mental_model', {action:'maintain',bank,dryRun:true});
+        if (rest.length !== 2 || rest[0] !== '--expected-plan' || !/^[a-f0-9]{64}$/.test(rest[1])) throw new Error('请使用 --expected-plan 和本次预览的 planId');
+        return run('kook_mental_model', {action:'maintain',bank,dryRun:false,expectedPlan:rest[1]});
+      }
       if (rest[0] === 'plan') return run('kook_mental_model', { action:'plan', bank:rest[1] || 'default' });
       return run('kook_mental_model', {
       action: rest[0] || 'list', modelId: rest[1], sourceQuery: rest.slice(2).join(' ') || undefined,

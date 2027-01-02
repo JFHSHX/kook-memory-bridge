@@ -2,6 +2,7 @@ import { runtime, version } from './identity.js';
 import { cacheExists, readMemory, readState, resolveChannel } from './core.js';
 import { assertBankId, resolveBankConfig } from './banks.js';
 import { withCachedHints } from './hint-cache.js';
+import { managedTopic } from './topic-evidence.js';
 import { groupMentalModels, isMentalModelStale } from './mental-models.js';
 import { factStates, nextFactBoundary } from './fact-state.js';
 import { deviceRows, provenance } from './devices.js';
@@ -258,7 +259,7 @@ export function workspaceSnapshot(workspace, requestedBank, options = {}, allowe
     conflicts: records.filter((r) => states.get(String(r.id)) === 'conflict').length,
   };
   const models = groupMentalModels(scoped).map((model) => ({
-    modelId: model.modelId,
+    modelId: model.modelId, managed: managedTopic(model),
     id: model.id,
     name: model.payload?.name || model.modelId,
     question: model.question,

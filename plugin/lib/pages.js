@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readMemory } from './core.js';
 import { groupMentalModels, isMentalModelStale, knowledgePageProjection } from './mental-models.js';
+import { managedTopic } from './topic-evidence.js';
+import { deviceRows } from './devices.js';
 import { selectView } from './fact-state.js';
 
 const safeId = value => {
@@ -52,7 +54,7 @@ export class KnowledgePages {
 
   async list(bank = 'default') {
     const all = readMemory(this.dir).filter(row => row.bank === bank);
-    const active = selectView(all, { view: 'current' });
+    const active = selectView(deviceRows(all), { view: 'current' });
     return groupMentalModels(all).map(model => ({
       bank, modelId: model.modelId, name: model.payload?.name || model.modelId,
       path: bank + '/' + model.modelId + '.md',
@@ -75,10 +77,10 @@ export class KnowledgePages {
     this.busy = true;
     try {
       let refreshed = 0;
-      const rows = selectView(readMemory(this.dir).filter(row => row.bank === bank), { view: 'current' });
+      const rows = selectView(deviceRows(readMemory(this.dir).filter(row => row.bank === bank)), { view: 'current' });
       if (this.autoRefresh) {
         for (const model of this.models(bank)) {
-          if (!isMentalModelStale(model, rows)) continue;
+          if (model.incomplete || managedTopic(model) || !isMentalModelStale(model, rows)) continue;
           await this.refreshModel({ bank, modelId: model.modelId, full: false, force: false });
           refreshed++;
         }

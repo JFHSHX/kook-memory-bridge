@@ -25,6 +25,7 @@ import { resolveRetainDedupMode } from './retain-dedup.js';
 import { AutoConsolidation } from './auto-consolidation.js';
 import { runtime, runtimeQuestion, runtimeReply, version, versionText } from './identity.js';
 import { queryView, viewFields, validateState } from './fact-state.js';
+import { managedTopic, asksTopicOverview } from './topic-evidence.js';
 import { recordRevision } from './reconcile.js';
 import { withMessageLock } from './retain-lock.js';
 import { bridgeClient } from './bridge-client.js';
@@ -176,6 +177,8 @@ function buildTools(config = {}, options = {}) {
     if (args.expectedRevision !== undefined && args.expectedRevision !== recordRevision({
       factType: 'world', entities: [], links: [], proofCount: 1, ...target,
     })) throw Object.assign(new Error('频道中的记录已变化，请先预检并同步后重新核对'), { code: 'REVISION_CONFLICT' });
+    // Existing messages can predate the current routing configuration.
+    if (remote.target_id) Object.defineProperty(target,'channelId',{value:String(remote.target_id)});
     return target;
   }
 
@@ -184,7 +187,7 @@ function buildTools(config = {}, options = {}) {
     description: `查询当前进程版本 v${version} 和召回能力请用 localOnly=true（离线）。省略时还会验证机器人、发现频道。不要用历史发布记录推断当前安装版本。`,
     parameters: { type: 'object', properties: { localOnly: { type: 'boolean' } }, additionalProperties: false },
     output: output((_a, v) => text(v.ok
-      ? `${v.connection === 'writer' ? '集中服务运行 KOOK Memory Bridge v' + v.version : versionText}\n${v.localOnly ? '仅本地，未检查频道' : `bot=${v.bot} 频道=${v.channelId || '(未设置)'}`} ${v.connection==='writer'?'服务端':'本地'}索引=${v.entries ?? '不可读'} 条（事实 ${v.counts.memory || 0}，观察 ${v.counts.observation || 0}） 密钥=${v.keyMode}${v.note ? `\n${v.note}` : ''}`
+      ? `${v.connection === 'writer' ? '集中服务运行 KOOK Memory Bridge v' + v.version : versionText}\n${v.localOnly ? '仅本地，未检查频道' : `bot=${v.bot} 频道=${v.channelId || '(未设置)'}`} ${v.connection==='writer'?'服务端':'本地'}索引=${v.entries ?? '不可读'} 条（事实 ${v.counts.memory || 0}，观察 ${v.counts.observation || 0}，心智模型 ${v.counts.mental_model || 0}，文档分块 ${v.counts.document || 0}） 密钥=${v.keyMode}${v.note ? `\n${v.note}` : ''}`
         + (v.device ? `\n设备=${v.device.label || '首次写入时生成标识'}` : '')
       : `失败: ${v.error || ''}`)),
     timeoutMs: 30000,
@@ -397,6 +400,7 @@ function buildTools(config = {}, options = {}) {
     output: output((_a, v) => text(v.ok
       ? [`${v.dryRun ? '仅预检，可导入' : '已从 KOOK 重建，导入'} ${v.imported} 条，扫描 ${v.scanned} 条，非记忆 ${v.non_memory} 条，失败 ${v.failed} 条`,
         v.diff && `仅云端 ${v.diff.added.count}，仅本地 ${v.diff.localOnly.count}，同 ID 更新 ${v.diff.updated.count}，未变 ${v.diff.unchanged}`,
+        v.diagnostics && JSON.stringify(v.diagnostics),
         v.warning, v.diffError, v.previewId && 'previewId=' + v.previewId, v.backup && 'backup=' + v.backup].filter(Boolean).join('\n')
       : `失败: ${v.error || ''}`)),
     timeoutMs: 180000,
@@ -588,7 +592,7 @@ function buildTools(config = {}, options = {}) {
         return { ok: true, mode: 'card', name: cardName, msgId, edited, pinned: true };
       }
       return withLiveMessage(args, async (target, msgId) => {
-        const targetChannel = channelFor(cfg, target) || channelId;
+        const targetChannel = target.channelId || channelFor(cfg, target) || channelId;
         if (args.unpin) await kook.unpin(cfg, targetChannel, msgId);
         else await kook.pin(cfg, targetChannel, msgId);
         return { ok: true, mode: 'memory', id: target?.id || '', msgId, unpin: Boolean(args.unpin) };
@@ -689,6 +693,26 @@ async function searchInjection(entries, prompt, { cfg = {}, dir = '', bank, wind
   if (lowValueAutoFactReason(input) || /^(?:最近|近期|上周|上月|昨天|今天|目前|现在)(?:有什么进展|呢)?[?？。!！]*$/u.test(input)) {
     return fallbackInjectionSearch([], '', options, 'low-value-prompt', startedAt);
   }
+  // Resolve explicit overviews locally, before any planner or provider.
+  const requested = row => row.kind === 'mental_model' && row.bank === options.bank &&
+    managedTopic(row) && asksTopicOverview(input,row.scope?.[0]);
+  if (!window && !asOf && !timeField && queryView(options) === 'current' && entries.some(requested)) {
+    const viewStats = {};
+    const models = searchableEntries(entries, { ...options, kinds:['mental_model'], topicOverview:true, viewStats }).filter(requested);
+    if (models.length === 1) {
+      const entry = models[0];
+      const excerpt = evidenceExcerpt(entry.text, input, 800);
+      const tokens = estimateTokens(excerpt);
+      if (tokens <= options.quality.maxTokens) {
+        const stats = { candidates:1, relevant:1, returned:1, rejected:0, acceptedBy:{topic:1}, duplicates:0, overBudget:0 };
+        return {
+          results:[{id:entry.id,entry,excerpt,tokens,injectionReason:'topic'}], stats,
+          meta:{ ...stats, viewStats, fallback:'', planner:'local', embedding:'disabled', reranker:'none',
+            durationMs:Date.now()-startedAt, resultIds:[entry.id],reasons:['topic'], ...(explain && {excluded:[]}) },
+        };
+      }
+    }
+  }
   // 无数据目录时保持纯同步检索语义，便于离线评估与单元测试。
   if (!dir) return fallbackInjectionSearch(entries, input, options, 'no-data-dir', startedAt);
   const timeoutMs = Math.max(100, Number(cfg.injectionTimeoutMs) || 3500);
@@ -745,7 +769,8 @@ async function searchInjection(entries, prompt, { cfg = {}, dir = '', bank, wind
 
 function formatInjectionHit({ entry: e, excerpt }, device) {
   const label = e.metadata?.sourceDevice || localContext(e.text) ? deviceLabel(provenance(e, device)) + ' ' : '';
-  return `- ${e.id} [${e.date}] (${e.kind || 'memory'}) ${label}${excerpt}`;
+  const kind = managedTopic(e) ? '主题摘录，日期为记录日期' : e.kind || 'memory';
+  return `- ${e.id} [${e.date}] (${kind}) ${label}${excerpt}`;
 }
 
 async function relevantHits(entries, prompt, options = {}) {

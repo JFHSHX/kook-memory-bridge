@@ -7,6 +7,7 @@ import {
 import { encodeUnit, decodeUnit, normalizeUnit } from './units.js';
 import { applyDefense } from './defense.js';
 import { withIndexLock } from './retain-lock.js';
+import { diagnostics } from './integrity.js';
 import { scanChannels } from './sync.js';
 import { compareIndex, previewRevision } from './reconcile.js';
 
@@ -425,15 +426,23 @@ export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dr
     channels.every(ch => state.syncHeads.some(h => h?.channel === ch && h.id)) && state.syncCheck;
   const scan = await scanChannels({ channels, pageSize, maxPages, anchors: canMerge ? state.syncHeads : undefined,
     unchanged: () => cacheStamp(dir) === previous, list: (id, options) => kook.list(cfg, id, options) });
-  const { seen } = scan;
+  const { seen, sources } = scan;
+  const channelStats = new Map(channels.map(channel => [channel, {
+    roles: ['memory', 'mental', 'exp'].filter(role =>
+      (role === 'memory' ? channels[0] : String(cfg.channels?.[role] || '').trim()) === channel),
+    scanned: 0, imported: 0, failed: 0, nonMemory: 0, byKind: {}, offRoute: 0,
+  }]));
   const syncMode = scan.incremental ? 'incremental' : 'full';
   const rows = [];
   const errors = [];
   let nonMemory = 0;
   for (const item of seen.values()) {
+    const channel = sources.get(String(item.id));
+    const stats = channelStats.get(channel);
+    stats.scanned++;
     const content = String(item.content || '').trim();
     const looksMemory = /^(?:\[[^\n]*\n)?kmb[12]:/.test(content);
-    if (!looksMemory) { nonMemory++; continue; }
+    if (!looksMemory) { nonMemory++; stats.nonMemory++; continue; }
     const msgId = String(item.id);
     try {
       const parsed = parseMemoryMessage(content, key);
@@ -446,7 +455,12 @@ export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dr
         text: parsed.text,
         createdAt: new Date(ts).toISOString(),
       });
+      const kind = parsed.unit?.kind || 'memory';
+      stats.imported++;
+      stats.byKind[kind] = (stats.byKind[kind] || 0) + 1;
+      if ((channelFor(cfg, parsed.unit || {}) || channels[0]) !== channel) stats.offRoute++;
     } catch (error) {
+      stats.failed++;
       errors.push({ msgId, error: String(error?.message || error).slice(0, 160) });
     }
   }
@@ -462,6 +476,9 @@ export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dr
     non_memory: nonMemory, failed: errors.length, errors: errors.slice(0, 10),
     cache: path.join(dir, 'index.jsonl'), dryRun, committed: false,
   };
+  if (!scan.incremental) {
+    summary.diagnostics = { channels: [...channelStats.values()], ...diagnostics(rows, sources) };
+  }
   const revision = previewRevision(seen, [syncMode, ...channels], previous);
   if (!errors.length && (dryRun || expectedPreview)) {
     try {

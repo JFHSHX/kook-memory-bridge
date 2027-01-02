@@ -1050,7 +1050,11 @@ textarea::placeholder {
   padding: 21px;
 }
 .models > .toolbar {
-  justify-content: space-between;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.models > .toolbar p {
+  margin-right: auto;
 }
 .query-panel,
 .settings-panel,
@@ -1215,6 +1219,35 @@ textarea::placeholder {
   font-weight: 550;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
+}
+.sync-diagnostics,
+.diagnostic-group,
+.diagnostic-list {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.sync-diagnostics {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.diagnostic-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.diagnostic-list > li {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.diagnostic-group .metrics > div,
+.diagnostic-list .metrics > div {
+  min-width: 90px;
+  white-space: normal;
 }
 .settings-panel {
   display: grid;
@@ -1741,6 +1774,16 @@ input.switch:checked::after {
   }
   .metrics > div {
     flex-basis: 38%;
+  }
+  .models > .toolbar p {
+    flex-basis: 100%;
+    margin: 0 0 4px;
+  }
+  .models > .toolbar {
+    gap: 6px;
+  }
+  .models > .toolbar button {
+    padding-inline: 8px;
   }
   .model {
     gap: 10px;

@@ -1,8 +1,8 @@
-# 0.7.0-dev.3 交接与试用
+# 0.7.0-dev.4 交接与试用
 
 本开发构建基于 `v0.5.4` 的 `555df15`。把集中写入、同步保护、离线评测、观察核实和控制台优化放在同一分支，便于整体验证。未创建中间版本的发布标签。
 
-从 `0.7.0-dev.1` 或 `dev.2` 升级可直接沿用原配置、密钥和索引。先升级集中服务，再升级每台设备上的 MCP 和 CLI。旧进程不会执行设备过滤。升级不要求重建频道、回填关键词或开启向量。回退时恢复旧代码并重启对应客户端进程。
+从 `0.7.0-dev.1` 到 `dev.3` 的任一版本升级可沿用原配置、密钥和索引。先升级集中服务，再升级每台设备上的 MCP 和 CLI。`dev.2` 及更早进程没有设备过滤。`dev.3` 及更早版本不认识自动摘录的使用范围，可能直接注入或用 LLM 覆盖它。建议升级所有读取端和调度器后再启用主题维护。升级不要求重建频道、回填关键词或开启向量。回退时恢复旧代码并重启对应客户端进程。
 
 ## 先验证运行版本
 
@@ -30,6 +30,63 @@
 `deviceScope` 默认 `auto`，依据本机措辞、工作区、绝对路径等线索分类。重要记录可显式指定范围。模型抽取出的多条事实会分别判断。旧记录不回填设备名，查项目背景时会标出来源未知的本地线索，查工作目录、继续开发等本机状态时会过滤这类旧记录。规则可能错分，手动核对可用控制台「跨设备查原文」。跨设备回看不能与 `relevantOnly` 或注入模拟一起使用。
 
 集中客户端随请求转发本机标识。直接在网页写入时使用服务所在设备。设备范围用于检索，不能代替库授权或加密。获授权者仍能在原文、备份或明文索引中看到本库设备记录。共享观察整合和心智模型刷新排除设备相关资料，避免把一台电脑的安装与文件状态总结为通用事实。
+
+## 核对频道和历史来源
+
+管理员在「数据同步」选择「预检频道」，或运行 `node cli.js rebuild --dry-run`。完整扫描的 `diagnostics.channels` 按实际读取的频道给出总数、类型、解密失败和普通消息。多个用途共用一个频道时只计算一次。近期合并只看增量，只有退回全量扫描时才提供完整统计。
+
+- `offRoute` 表示实际位置和当前新消息的路由不同。旧记录仍可能可读。预检不移动消息。
+- `models.split` 统计主记录和正文跨频道的模型。按库、模型和文档合并后再检查分块号、重复主记录和声明的块数。异常模型暂停自动注入和刷新，原文仍可核对。只有正文分块、没有主记录时计入 `orphanChunks`。离线索引没有来源频道，因此离线 `split` 为空。
+- `legacy` 按库和 Hindsight 来源页统计历史观察。缺失页标识时退回文档分组并标记异常。缺号仅表示序列不连续。没有总块数时无法推断尾部缺失。页面和分块都不直接计作心智模型。
+- `evidence` 汇总待核实和来源已变动的观察数。无法解析的记录不参与类型、模型和证据统计。若出现解密失败，先排查密钥和频道选择。
+
+### 按页复核 Hindsight 迁移
+
+在持有本地索引的写入机运行。默认报告只显示页摘要、块数、缺号样本（上限 32）、待核实数量和模型引用数。完整模板包含原页标识、消息 ID 和修订号，请放在私人目录，避免进入仓库。模板只含待核实且可唯一定位的观察，不复制正文或自动推断来源。
+
+```bash
+node cli.js mental audit default
+node cli.js mental audit default --template "$HOME/hindsight-review.private.json"
+```
+
+对照原导出、迁移清单和同库原始记忆。只给已人工核实的分块填写 `"reviewed": true` 和 `"sources": [{"id": "FACT_ID", "revision": "FACT_REVISION"}]`。可从召回结果取得原始事实的 ID 与修订。每条观察关联 1 至 4 条有效共享事实。其余行保留默认值。来源页、标题、相似词或同名项目都不能替代事实 ID。没有可核验证据时保持待核实。
+
+```bash
+node cli.js mental audit default --manifest "$HOME/hindsight-review.private.json"
+node cli.js mental audit default --manifest "$HOME/hindsight-review.private.json" --expected-plan PLAN_ID
+```
+
+首次运行只校验本地清单。确认时把 `PLAN_ID` 换成上一步返回的 `planId`。服务会完整核对频道，再逐条沿用 `kook_edit` 的版本检查和远端来源检查。中断后可能已有部分关联成功，先全量核对再导出新模板。可以在控制台中撤销单条人工关联。不要批量把未核实的观察改成已核实。
+
+## 共享主题维护
+
+管理员打开「心智模型 → 维护主题」查看预览，或执行以下命令。预览在本地完成，集中模式在写入服务上计算。第二条命令中的 `PLAN_ID` 取自该次预览。
+
+```bash
+node cli.js mental maintain default
+node cli.js mental maintain default --expected-plan PLAN_ID
+```
+
+MCP 或 HTTP 工具 `kook_mental_model` 支持 `{"action":"maintain","bank":"default","dryRun":true}`。只有 `dryRun:false` 和匹配的 `expectedPlan` 才提交。正式写入需要具有对应频道读写权限的 KOOK 配置及原密钥。若本地与云端有差异，先核对差异并同步。其他设备直连修改仍可能与远端写入并发，推荐只启用一个写入服务。
+
+每个公开主题至少需要三份文档和三段不同的有效共享事实。自动摘录最多选五份不同文档，每段附记录日期及顺序编号，长句可能截短。可从详情查看对应原文。系统排除设备状态、未核实观察、私有标签和命中风险规则的内容。自动摘录只使用原始事实，不调用 LLM 或 Embedding。手动模型保持独立，仍可用 LLM 生成综合摘要。
+
+每轮最多创建或更新三个主题，优先维护已有摘录。选中证据、修订或正文变化时原位更新该主题，不改动其他模型。证据不足时保留旧记录并停用自动注入。提交前校验单条传输预算。每个主题独立写入，失败后先核对已完成的部分。删除自动模型后若仍满足条件，后续维护可能重建它。
+
+明确请求带主题名的概况（如「请概括 #atlas 项目概况」）时可在本地直接命中当前有效的摘录。普通细节查询不会自动注入这些多条事实拼成的摘要。显式反思和模型详情仍可使用模型。摘录顺序依据记录或编辑时间，记录日期不证明事件发生时间或当前安装版本。
+
+### 定时运行
+
+只在指定的 HTTP 写入端将下列字段合并进私有 `config.json` 并重启服务。默认没有自动维护的库。
+
+```json
+{
+  "autoTopicBanks": ["default"],
+  "topicIntervalMs": 1800000
+}
+```
+
+首次检查在一个间隔后执行。默认每 30 分钟检查一次，支持 1 分钟至 24 小时。没有新增或变动时不访问 KOOK。发现变化时先核对云端，有差异即中止。查看 `diag.jsonl` 中的 `topic_auto` 或 `topic_auto_failed`。设为 `"autoTopicBanks": []` 后重启服务即可关闭。CLI、stdio MCP 和原有 LLM 定时器不会自行启动第二个主题维护循环。
 
 ## 心智模型覆盖检查
 
@@ -180,7 +237,7 @@ npm install --no-save --package-lock=false --ignore-scripts playwright@1.66.1
 npx --no-install playwright install chromium
 npm run test:studio
 npm run bench:studio -- --browser --rounds 30
-python3 scripts/archive.py --output dist --extract .verify --tag v0.7.0-dev.3
+python3 scripts/archive.py --output dist --extract .verify --tag v0.7.0-dev.4
 (cd dist && sha256sum -c *.sha256)
 (cd .verify/kook-memory-bridge && npm test && npm run test:studio)
 ```

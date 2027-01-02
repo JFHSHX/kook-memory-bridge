@@ -25,6 +25,7 @@ export async function scanChannels({ channels, list, pageSize, maxPages, anchors
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     const seen = new Map();
+    const sources = new Map();
     const heads = [];
     for (const channel of channels) {
       const cursors = new Set();
@@ -41,7 +42,11 @@ export async function scanChannels({ channels, list, pageSize, maxPages, anchors
           heads.push({ channel, id: latest ? String(latest.id) : '', digest: fingerprint(items, channel) });
         }
         for (const item of items) {
-          seen.set(String(item.id), item);
+          const id = String(item.id);
+          if (sources.has(id) && sources.get(id) !== channel)
+            throw new Error('多个频道返回相同消息 ID，旧缓存未改动');
+          sources.set(id, channel);
+          seen.set(id, item);
           if (anchor && String(item.id) === anchor) found = true;
         }
         if (found || items.length < pageSize) break;
@@ -63,7 +68,7 @@ export async function scanChannels({ channels, list, pageSize, maxPages, anchors
         break;
       }
     }
-    if (stable) return { seen, heads, retries: attempt, incremental: !!anchors };
+    if (stable) return { seen, sources, heads, retries: attempt, incremental: !!anchors };
   }
   throw new Error('扫描期间频道持续变化，仍需同步。请稍后重新预检，旧缓存未改动');
 }

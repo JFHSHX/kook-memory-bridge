@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { managedTopic } from './topic-evidence.js';
 import path from 'node:path';
 import { cronMatches, nextCronAt } from './cron.mjs';
 
@@ -15,6 +16,8 @@ export function modelSchedule(model) { return model.payload?.schedule || model.s
 export function lastRefreshMode(model) { return model.payload?.lastRefreshMode || model.payload?.trigger || 'manual'; }
 
 export function shouldRunModel(model, mode, { now = new Date(), afterConsolidation = false, state = {} } = {}) {
+  if (model.managed || managedTopic(model) || model.incomplete)
+    return { run:false, reason:'requires-maintenance' };
   if (mode === 'dry-run') mode = 'delta';
   const schedule = modelSchedule(model);
   const last = Date.parse(model.payload?.lastRefreshedAt || '');

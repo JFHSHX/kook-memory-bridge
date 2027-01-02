@@ -45,7 +45,68 @@ try {
   await action('model-plan');
   await page.waitForSelector('dialog .details');
   assert.match(await page.innerText('dialog'), /建议关注的主题/);
+  assert.match(await page.innerText('dialog'), /模型分块[\s\S]*观察证据/);
   await page.keyboard.press('Escape');
+  const modelEndpoint = '**/v1/tools/kook_mental_model';
+  const maintenanceRequests = [];
+  let activePlan = 0;
+  const modelMaintenance = async (route) => {
+    const args = route.request().postDataJSON();
+    if (args.action !== 'maintain') return route.continue();
+    maintenanceRequests.push(args);
+    if (args.dryRun) {
+      return route.fulfill({ json: {
+        ok: true,
+        preview: true,
+        automatic: false,
+        planId: 'plan-' + ++activePlan,
+        items: [{ action: 'create', reason: 'new', tag: '#演示主题', facts: 4, documents: 3 }],
+      } });
+    }
+    return route.fulfill(maintenanceRequests.filter((r) => !r.dryRun).length === 1
+      ? { status: 409, json: { ok: false, error: '主题预览已过期，请重新预检。' } }
+      : { json: { ok: true } });
+  };
+  await page.route(modelEndpoint, modelMaintenance);
+  for (const plan of [1, 2, 3]) {
+    await action('maintain-models');
+    await page.getByText('#演示主题', { exact: true }).waitFor();
+    assert.match(await page.innerText('dialog'), /4 条事实 · 3 份文档/);
+    assert.deepEqual(maintenanceRequests.at(-1), { action: 'maintain', bank: 'default', dryRun: true });
+    if (plan === 1) {
+      await page.keyboard.press('Escape');
+      assert.equal(maintenanceRequests.length, 1);
+      continue;
+    }
+    await action('apply-maintenance');
+    await page.waitForSelector('dialog', { state: 'hidden' });
+    assert.deepEqual(maintenanceRequests.at(-1), {
+      action: 'maintain', bank: 'default', dryRun: false, expectedPlan: 'plan-' + plan,
+    });
+    await page.getByText(plan === 2 ? '主题预览已过期，请重新预检。' : '主题维护完成', { exact: true }).waitFor();
+  }
+  await page.unroute(modelEndpoint, modelMaintenance);
+  const workspaceEndpoint = /\/v1\/workspace\?projection=(graph|detail)/;
+  const managedWorkspace = async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    if (data.model) data.model.managed = true;
+    if (data.models) {
+      data.features.llm = true;
+      data.models[0].managed = true;
+    }
+    await route.fulfill({ response, json: data });
+  };
+  await page.route(workspaceEndpoint, managedWorkspace);
+  await action('reload');
+  await page.getByText(/自动摘要 · /).waitFor();
+  await action('model');
+  await page.getByText(/自动摘要由「维护主题」更新/).waitFor();
+  assert.equal(await page.locator('dialog [data-action=refresh-model]').count(), 0);
+  await action('delete-model');
+  assert.match(await page.innerText('dialog'), /主题维护可重新创建/);
+  await page.keyboard.press('Escape');
+  await page.unroute(workspaceEndpoint, managedWorkspace);
   await action('new-model');
   assert.equal(await page.inputValue('#new-model [name=scope]'), '');
   await page.keyboard.press('Escape');
@@ -116,12 +177,19 @@ try {
   await page.waitForSelector('dialog', { state: 'hidden' });
   await navigate('sync');
   await action('preview');
+  const diagnostics = page.getByRole('region', { name: '全量预检诊断' });
+  await diagnostics.getByText('Hindsight 页', { exact: true }).waitFor();
+  assert.match(await diagnostics.innerText(), /与当前路由不同[\s\S]*分块断号/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await diagnostics.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.setViewportSize({ width: 1360, height: 830 });
   await page.click('[data-action=rebuild]:enabled');
   await action('apply-rebuild');
   await page.waitForSelector('dialog', { state: 'hidden' });
   await page.waitForSelector('[data-action=rebuild]:disabled');
   await action('preview-recent');
   await page.getByText(/近期合并/).waitFor();
+  assert.equal(await diagnostics.count(), 0);
   await page.click('[data-action=rebuild]:enabled');
   await action('apply-rebuild');
   await page.waitForSelector('dialog', { state: 'hidden' });

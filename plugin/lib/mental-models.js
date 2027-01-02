@@ -1,3 +1,6 @@
+import { managedTopic, topicState } from './topic-evidence.js';
+import { selectView } from './fact-state.js';
+import { modelGroups } from './integrity.js';
 import { normalizeUnit } from './units.js';
 import { chunkText } from './documents.js';
 
@@ -13,8 +16,9 @@ export function assembleMentalModel(main, documents = []) {
 }
 
 export function groupMentalModels(rows) {
-  return rows.filter(row => row.kind === 'mental_model').map(main => assembleMentalModel(main,
-    rows.filter(row => row.bank === main.bank && row.kind === 'document' && row.modelId === main.modelId && row.documentId === main.documentId)));
+  return modelGroups(rows).groups.map(({ main, docs, incomplete }) => ({
+    ...assembleMentalModel(main, docs), ...(incomplete && { incomplete: true }),
+  }));
 }
 
 export function createMentalModel({ bank = 'default', modelId, name, sourceQuery, tags = ['#mental-model'], scope, trigger = 'manual' }, now = Date.now()) {
@@ -32,8 +36,12 @@ export function createMentalModel({ bank = 'default', modelId, name, sourceQuery
   });
 }
 
-export function isMentalModelStale(model, memories) {
-  if (model.text === '（尚未生成）') return true;
+export function isMentalModelStale(model, memories, now = Date.now()) {
+  if (model.incomplete || model.text === '（尚未生成）') return true;
+  if (managedTopic(model)) {
+    const current = selectView(memories.filter(r=>r.bank===model.bank && r.kind==='memory'), { view:'current',now });
+    return topicState(model, current) !== 'current';
+  }
   const basedScope = new Set(model.scope || model.tags || []);
   const lastSeen = Number(model.payload?.lastMemorySeenAt || 0);
   if (

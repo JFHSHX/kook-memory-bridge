@@ -1,3 +1,4 @@
+import { topicScheduler } from './topic-scheduler.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -86,10 +87,12 @@ export function createHttpServer({ tools, workspace, authToken = '', readToken =
     } finally {
       if (audit) diag(workspace.dir, 'http_operation', {
         tool: def.name, ok, dryRun: args?.dryRun === true,
-        action: ['set','create','delete','refresh','list','get'].includes(args?.action) ? args.action : undefined,
+        action: ['set','create','delete','refresh','list','get','plan','maintain'].includes(args?.action) ? args.action : undefined,
       });
     }
   };
+  const topics = workspace && !workspace.demo ? topicScheduler(workspace.cfg || {},
+    args=>execute('kook_mental_model',args),(event,data)=>diag(workspace.dir,event,data)) : null;
   const server = http.createServer(async (req, res) => {
     const send = (status, value) => {
       if (status === 200 && value?.ok === false) status = 422;
@@ -210,11 +213,12 @@ export function createHttpServer({ tools, workspace, authToken = '', readToken =
         server.once('error', onError);
         server.listen(requestedPort, requestedHost, () => { server.off('error', onError); resolve(); });
       });
+      topics?.start();
       const address = server.address();
       const hostname = requestedHost.includes(':') ? '[' + requestedHost + ']' : requestedHost;
       return { ok: true, url: 'http://' + hostname + ':' + address.port, host: requestedHost, port: address.port };
     },
-    async stop() { await new Promise(resolve => server.close(() => resolve())); return { ok: true }; },
+    async stop() { await topics?.stop(); await new Promise(resolve => server.close(() => resolve())); return { ok: true }; },
   };
 }
 
