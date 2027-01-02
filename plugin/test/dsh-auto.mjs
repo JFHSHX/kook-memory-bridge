@@ -103,6 +103,18 @@ try {
   assert.equal(inc.turns.length, 1);
   assert.equal(inc.turns[0].turn, 3);
   assert.deepEqual(inc.turns[0].inputMessages, ['任务C']);
+  // 回归：长回合跨多次轮询——用户输入与回答已被水位越过，turn/end 后到也必须抽全
+  const spanning = [
+    rec(1, 'turn/start', { turn: 5 }),
+    rec(2, 'user/message', { content: [{ type: 'text', text: '长任务请求' }], source: { kind: 'user' }, role: 'user' }),
+    rec(3, 'assistant/message', { turn: 5, message: { role: 'assistant', content: [{ type: 'text', text: '已完成长任务，测试通过。' }] } }),
+    rec(4, 'turn/end', { turn: 5, reason: { kind: 'completed' } }),
+  ];
+  assert.equal(collectTurns(spanning.slice(0, 3), 2).turns.length, 0);
+  const done = collectTurns(spanning, 3);
+  assert.equal(done.turns.length, 1);
+  assert.deepEqual(done.turns[0], { turn: 5, inputMessages: ['长任务请求'], answer: '已完成长任务，测试通过。' });
+  assert.equal(done.watermark, 4);
 
   // 3. 闸门：autoCapture 关闭时全部禁用，且不写监视状态
   fs.writeFileSync(file, JSON.stringify({ ...cfg, autoCapture: false }));
