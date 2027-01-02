@@ -5,6 +5,7 @@ import { createMcpHandler } from '../lib/mcp.js';
 
 import { resolveDataDir } from '../lib/core.js';
 import { syncCodex } from '../lib/codex-autosave.js';
+import { startDshWatcher } from '../lib/dsh-watch.js';
 
 let started = false;
 const tools = __internals.buildClientTools({});
@@ -25,6 +26,9 @@ rl.on('line', line => {
       started = true;
       void syncCodex(resolveDataDir(), { startup: true }).catch(() => {
         process.stderr.write('Codex 启动同步未完成，请检查 codex status\n');
+      });
+      void startDshWatcher(resolveDataDir()).catch(() => {
+        process.stderr.write('DSH 自动保存监视启动失败，请检查 dsh status\n');
       });
     }
     if (response) process.stdout.write(JSON.stringify(response) + '\n');

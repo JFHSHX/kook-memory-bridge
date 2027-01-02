@@ -11,6 +11,7 @@ import { createBankTool } from './bank-tool.js';
 import { searchKookMemory, searchableEntries, warmKookMemoryVectors } from './search.js';
 import { injectionOptions, selectInjectionResults, evidenceExcerpt } from './injection-quality.js';
 import { codexStatus } from './codex-config.js';
+import { dshStatus } from './dsh-config.js';
 import { retainDocument } from './retain.js';
 import { createAdvancedTools } from './advanced-tools.js';
 import { createPageTools } from './pages.js';
@@ -229,6 +230,7 @@ function buildTools(config = {}, options = {}) {
       return {
         ok: true, runtime, version, localOnly,
         codexAutoSave: localOnly ? codexStatus(dir, cfg) : undefined,
+        dshAutoSave: localOnly ? dshStatus(dir, cfg) : undefined,
         device: { label: device.name || (device.id && '设备-' + device.id.slice(0, 6)), initialized: !!device.id },
         bot: localOnly ? undefined : me?.username || me?.id || 'unknown',
         channelId,

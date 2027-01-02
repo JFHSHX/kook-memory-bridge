@@ -24,20 +24,39 @@ import {
   writePrivate,
 } from './core.js';
 import { deviceIdentity } from './devices.js';
+import { dshEventsFile } from './dsh-config.js';
 import { withCodexLock } from './retain-lock.js';
 import { retainDocument } from './retain.js';
 
-const load = (dir) => ({ ...loadConfig({}, dir, { initialize: false }), dataDir: dir });
+export const load = (dir) => ({ ...loadConfig({}, dir, { initialize: false }), dataDir: dir });
 const now = () => new Date().toISOString();
 
-function note(dir, field, status, extra = {}) {
+// harness: 'codex' 写 codex-events.json，'dsh' 写 dsh-events.json；队列与投递共用。
+export function note(dir, field, status, extra = {}, harness = 'codex') {
   const value = { at: now(), status, ...extra };
-  const events = { ...readJson(eventFile(dir)), [field]: value };
+  const file = harness === 'dsh' ? dshEventsFile(dir) : eventFile(dir);
+  const events = { ...readJson(file), [field]: value };
   if (status === 'saved' || extra.saved > 0) events.lastSavedAt = value.at;
-  writePrivate(eventFile(dir), JSON.stringify(events) + '\n');
-  diag(dir, 'codex_' + (field === 'lastTurn' ? 'capture' : 'sync'), { status, ...extra });
+  writePrivate(file, JSON.stringify(events) + '\n');
+  diag(dir, (harness === 'dsh' ? 'dsh_' : 'codex_') + (field === 'lastTurn' ? 'capture' : 'sync'), { status, ...extra });
   return { ...value, pending: pendingFiles(dir).length };
 }
+
+// 捕获档案：同一条加密队列里按 profile 区分写入标签与元数据；旧队列项没有 profile，按 codex 处理。
+export const CAPTURE_PROFILES = {
+  codex: {
+    tags: ['#codex', '#auto-capture'],
+    factType: 'experience',
+    mode: 'verbatim',
+    metadata: { harness: 'codex', capture: 'codex-turn-v1' },
+  },
+  dsh: {
+    tags: ['#dsh', '#auto-capture'],
+    factType: 'experience',
+    mode: 'verbatim',
+    metadata: { harness: 'dsh', capture: 'dsh-turn-v1' },
+  },
+};
 
 // Direct clients already possess a bank key. A coordinated client must never need that key.
 function queueContext(cfg, dir, remote) {
@@ -65,13 +84,13 @@ function queueContext(cfg, dir, remote) {
   return { key, bank, fileFor };
 }
 
-function enqueue(dir, ctx, summary) {
+function enqueue(dir, ctx, summary, profile = 'codex') {
   const name = ctx.fileFor(summary);
   const file = path.join(outbox(dir), name);
   if (fs.existsSync(file)) return name;
   if (pendingFiles(dir).length >= 100) return null;
   fs.mkdirSync(outbox(dir), { recursive: true, mode: 0o700 });
-  const body = JSON.stringify({ ...summary, mentionedAt: now() });
+  const body = JSON.stringify({ ...summary, mentionedAt: now(), profile });
   writePrivate(file, encryptBody(body, ctx.key));
   return name;
 }
@@ -97,15 +116,16 @@ async function deliver(cfg, dir, remote, ctx, name) {
   const file = path.join(outbox(dir), name);
   const item = JSON.parse(decryptBody(fs.readFileSync(file, 'utf8'), ctx.key));
   if (name !== ctx.fileFor(item)) return 'mismatch';
+  const profile = CAPTURE_PROFILES[item.profile] || CAPTURE_PROFILES.codex;
   const args = {
     bank: ctx.bank,
     text: item.text,
     deviceScope: item.deviceScope,
     mentionedAt: item.mentionedAt,
-    tags: ['#codex', '#auto-capture'],
-    factType: 'experience',
-    mode: 'verbatim',
-    metadata: { harness: 'codex', capture: 'codex-turn-v1' },
+    tags: profile.tags,
+    factType: profile.factType,
+    mode: profile.mode,
+    metadata: profile.metadata,
   };
   const result = remote
     ? await remote([{ name: 'kook_retain', description: '' }])[0].execute(args)
@@ -119,12 +139,12 @@ async function deliver(cfg, dir, remote, ctx, name) {
 
 // Never retry an uncertain direct write against a stale index. A concurrent edit,
 // deletion, bad key or interrupted manual retain needs review before any replay.
-async function processQueue(cfg, dir, summary) {
+export async function processQueue(cfg, dir, summary, profile = 'codex') {
   const remote = bridgeClient(cfg);
   const previous = pendingFiles(dir);
   const ctx = (summary || previous.length) && queueContext(cfg, dir, remote);
-  const name = summary && enqueue(dir, ctx, summary);
-  if (summary && !name) return note(dir, 'lastTurn', 'queue-full');
+  const name = summary && enqueue(dir, ctx, summary, profile);
+  if (summary && !name) return note(dir, 'lastTurn', 'queue-full', {}, profile);
   let current = name && 'queued',
     added = 0,
     status = 'coordinated',
@@ -133,7 +153,7 @@ async function processQueue(cfg, dir, summary) {
   try {
     if (!remote && (!name || previous.length || !cacheExists(dir))) {
       ({ status, added } = await pullAdditions(cfg, dir));
-      if (status === 'review') return note(dir, name ? 'lastTurn' : 'lastSync', 'review');
+      if (status === 'review') return note(dir, name ? 'lastTurn' : 'lastSync', 'review', {}, profile);
     }
     const batch = [...new Set([name, ...previous].filter(Boolean))].slice(0, 10);
     for (const file of batch) {
@@ -146,7 +166,7 @@ async function processQueue(cfg, dir, summary) {
   } catch {
     status = 'retry';
   }
-  return note(dir, name ? 'lastTurn' : 'lastSync', current || status, { added, saved, duplicates });
+  return note(dir, name ? 'lastTurn' : 'lastSync', current || status, { added, saved, duplicates }, profile);
 }
 
 export async function handleCodex(dir, event) {
