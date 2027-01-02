@@ -33,13 +33,23 @@ export function createMentalModel({ bank = 'default', modelId, name, sourceQuery
 }
 
 export function isMentalModelStale(model, memories) {
+  if (model.text === '（尚未生成）') return true;
   const basedScope = new Set(model.scope || model.tags || []);
   const lastSeen = Number(model.payload?.lastMemorySeenAt || 0);
-  if (model.payload?.basedOn?.some(id => !memories.some(m => m.bank === model.bank && String(m.id || m.msgId) === id))) return true;
-  return memories.some(m => (m.kind || 'memory') === 'memory'
-    && m.bank === model.bank
-    && (basedScope.size === 0 || (m.tags || []).some(t => basedScope.has(t)))
-    && Math.max(m.ts || 0, m.metadata?.editedAt || 0) > lastSeen);
+  if (
+    model.payload?.basedOn?.some((id) => {
+      const source = memories.find((m) => m.bank === model.bank && String(m.id || m.msgId) === id);
+      return !source || Number(source.metadata?.editedAt) > lastSeen;
+    })
+  )
+    return true;
+  return memories.some(
+    (m) =>
+      (m.kind || 'memory') === 'memory' &&
+      m.bank === model.bank &&
+      (basedScope.size === 0 || (m.tags || []).some((t) => basedScope.has(t))) &&
+      Math.max(m.ts || 0, m.metadata?.editedAt || 0) > lastSeen,
+  );
 }
 
 /** 失败/空内容返回旧模型；水位只能在内容成功生成后推进。 */

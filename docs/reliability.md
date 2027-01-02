@@ -1,8 +1,8 @@
-# 0.7.0-dev.2 交接与试用
+# 0.7.0-dev.3 交接与试用
 
 本开发构建基于 `v0.5.4` 的 `555df15`。把集中写入、同步保护、离线评测、观察核实和控制台优化放在同一分支，便于整体验证。未创建中间版本的发布标签。
 
-从 `0.7.0-dev.1` 升级可直接沿用原配置、密钥和索引。`dev.2` 主要改动是自动注入、`relevantOnly` 筛选和离线评测。升级不要求重建频道、回填关键词或开启向量。需要回退时恢复旧代码并重启对应客户端进程。
+从 `0.7.0-dev.1` 或 `dev.2` 升级可直接沿用原配置、密钥和索引。先升级集中服务，再升级每台设备上的 MCP 和 CLI。旧进程不会执行设备过滤。升级不要求重建频道、回填关键词或开启向量。回退时恢复旧代码并重启对应客户端进程。
 
 ## 先验证运行版本
 
@@ -11,6 +11,36 @@
 `plugin/lib/identity.js` 将涉及运行版本的提问分流到本进程。历史、客户端、其他项目和仅询问发布版的提问继续走普通检索。混合提问的 `releaseVerified: false` 表示尚未核对 GitHub。版本识别是启发式规则，客户端最终如何组织回答由客户端决定。
 
 可先运行 `npm run demo`，在临时频道体验下列操作。使用真实频道前应保留原配置、原密钥及本地数据目录的独立副本。
+
+## 跨设备工作
+
+**先验证目标电脑上的工作区。** 在当前目录运行 `git rev-parse --show-toplevel`、`git status -sb` 和 `git log -1 --oneline`。如果该目录没有检出项目，先核对另一台电脑上的仓库、分支、提交、未推送的改动和本机启动路径。单台设备找不到目录不足以证明用户删除了文件。
+
+新记忆的设备标识和可选别名保存在 KOOK 结构化密文内。显示时才加来源，原始正文和公开标签不变。本地索引和共享服务能读取这些字段。可在每台机器的本地 `config.json` 设置 `"deviceName": "工作站"`，或在启动 MCP 前设置 `KOOK_DEVICE_NAME`。只用短别名，允许 1 至 24 个字母、数字、点、短横线和下划线，不要放真实姓名或密钥。
+
+首次写入时为当前系统用户随机生成标识。默认文件为 `~/.local/state/kook-memory-bridge/device.id`，指定绝对路径 `XDG_STATE_HOME` 时使用该目录下的 `kook-memory-bridge/device.id`。不同电脑请独立生成，勿随索引复制。容器、漫游主目录、共用系统账号和临时环境需要按实际设备隔离并持久化这个目录。别名相同也不会合并不同标识。丢失标识后可手动回查旧资料。
+
+| 操作 | MCP | CLI |
+| --- | --- | --- |
+| 只供当前设备的上下文使用 | `kook_retain` 带 `deviceScope:"device"` | `node cli.js retain "本机工作区的位置" --device-scope device` |
+| 团队通用的决策和偏好 | `kook_retain` 带 `deviceScope:"shared"` | `node cli.js retain "变更需要代码审查" --device-scope shared` |
+| 核对另一台电脑的线索 | `kook_recall` 带 `deviceView:"all"`、`view:"history"` | `node cli.js recall "工作目录" --all-devices --view history` |
+| 查看当前进程和设备 | `kook_status` 带 `localOnly:true` | `node cli.js status --local` |
+
+`deviceScope` 默认 `auto`，依据本机措辞、工作区、绝对路径等线索分类。重要记录可显式指定范围。模型抽取出的多条事实会分别判断。旧记录不回填设备名，查项目背景时会标出来源未知的本地线索，查工作目录、继续开发等本机状态时会过滤这类旧记录。规则可能错分，手动核对可用控制台「跨设备查原文」。跨设备回看不能与 `relevantOnly` 或注入模拟一起使用。
+
+集中客户端随请求转发本机标识。直接在网页写入时使用服务所在设备。设备范围用于检索，不能代替库授权或加密。获授权者仍能在原文、备份或明文索引中看到本库设备记录。共享观察整合和心智模型刷新排除设备相关资料，避免把一台电脑的安装与文件状态总结为通用事实。
+
+## 心智模型覆盖检查
+
+在控制台「心智模型」选择「检查覆盖范围」，或运行 `node cli.js mental plan default`。MCP 对应 `kook_mental_model({"action":"plan","bank":"default"})`。预览读取指定库本地索引。集中模式读取服务端索引，缺失时返回错误。它不会向 KOOK 写入、调用外部模型或自动补建索引。
+
+1. 先检查可用模型数和引用问题。`unverified` 代表观察缺少可核验的来源，`stale` 表示来源变动，`missing` 表示索引中找不到，`restricted` 表示不能用于共享摘要。一个记录的当前状态不能证明文件被删除。`scopeFacts` 统计范围内可选的原始事实，`references` 只统计保存的引用，不能用二者相除估计知识覆盖率。
+2. 每个候选至少由三个不同文档标识和三种不同正文支持，优先考虑文档数。跳过通用标签、已覆盖的标签及与已选范围有 80% 或以上文档重叠的候选，最多列五个。只按已有公开标签生成。无文档标识时以内容摘要或记录 ID 近似去重。同名来源、重复文档和标签质量都可能影响结果。
+3. 选中候选后可编辑问题和标签范围，保存时才创建模型。范围为同库公开标签精确匹配，多个标签满足其一即可。先保留少量能反复回答稳定问题的主题。短期路径与运行状态由当前设备检查。
+4. 生成摘要需要单独刷新，并配置可用的 LLM 服务、模型和凭据。刷新可能向服务发送所选证据。每次检索最多选 20 条，模型保留最多 5 个证据 ID。新建空模型、失效来源或相关新事实会提示更新。先在「数据同步」核对旧观察，再刷新受影响的模型。
+
+Codex 的 stdio MCP 入口没有启动定时任务。DSH 启用 `autoStartRuntime` 或运行独立调度器时，没有单独 cron 的过期模型也可能进入默认刷新流程。`autoConsolidate` 负责观察整合，不负责自动创建主题。
 
 ## 多台设备共用一个写入端
 
@@ -150,7 +180,7 @@ npm install --no-save --package-lock=false --ignore-scripts playwright@1.66.1
 npx --no-install playwright install chromium
 npm run test:studio
 npm run bench:studio -- --browser --rounds 30
-python3 scripts/archive.py --output dist --extract .verify --tag v0.7.0-dev.2
+python3 scripts/archive.py --output dist --extract .verify --tag v0.7.0-dev.3
 (cd dist && sha256sum -c *.sha256)
 (cd .verify/kook-memory-bridge && npm test && npm run test:studio)
 ```

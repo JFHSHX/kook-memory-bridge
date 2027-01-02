@@ -1,5 +1,6 @@
 // Optional MCP / CLI client. Only the single HTTP writer needs KOOK credentials.
 import { runtimeQuestion, runtimeReply } from './identity.js';
+import { deviceIdentity } from './devices.js';
 const guarded = new Set(['kook_edit', 'kook_forget']);
 
 export function bridgeClient(config = {}) {
@@ -29,11 +30,16 @@ export function bridgeClient(config = {}) {
     'x-kook-client': 'coordinated',
   };
   async function request(route, body, timeoutMs = 10000) {
+    const requestHeaders = { ...headers };
+    if (/^\/v1\/tools\/kook_(retain|recall|reflect)$/.test(route)) {
+      const info = deviceIdentity(config, config.dataDir, route.endsWith('_retain'));
+      requestHeaders['x-kook-device'] = Buffer.from(JSON.stringify(info)).toString('base64url');
+    }
     let response;
     try {
       response = await fetch(new URL(route, url), {
         method: body ? 'POST' : 'GET',
-        headers,
+        headers: requestHeaders,
         signal: AbortSignal.timeout(timeoutMs),
         redirect: 'error',
         body: body && JSON.stringify(body),

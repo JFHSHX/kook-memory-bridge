@@ -13,6 +13,7 @@ import { filterAutoCaptureUnits } from './capture-quality.js';
 import { createRetainDedupChecker, resolveRetainDedupMode, resolveRetainDedupNearThreshold } from './retain-dedup.js';
 import { withRetainLock } from './retain-lock.js';
 import { validateState } from './fact-state.js';
+import { clientDevice, deviceIdentity, stampDevice } from './devices.js';
 
 const entityNames = unit => new Set((unit.entities || []).map(e => e.canonical || String(e.name || e).toLocaleLowerCase()));
 
@@ -60,7 +61,13 @@ export async function enrichUnitLinks(cfg, dir, input, { bestEffortEmbedding = f
 
 // 排除隐式当前时间以及后续自动补出的链接。位置、标签、提示和显式关系都参与请求标识。
 function requestHash(unit, mentionedAt, chunkCount) {
-  return contentHash(JSON.stringify({ ...unit, eventDate: null, mentionedAt: mentionedAt || null, chunkCount }));
+  const metadata = { ...unit.metadata };
+  delete metadata.sourceDeviceName;
+  if (metadata.deviceScope !== 'device') {
+    delete metadata.sourceDevice;
+    delete metadata.deviceScope;
+  }
+  return contentHash(JSON.stringify({ ...unit, metadata, eventDate: null, mentionedAt: mentionedAt || null, chunkCount }));
 }
 
 function savedParts(dir, parts, reuseComplete, pendingRequest) {
@@ -191,6 +198,7 @@ export async function retainDocument(cfg, dir, args = {}) {
   const coldRequest = !cacheExists(dir) ? await withRetainLock(dir, () => ensureRetainIndex(cfg, dir)) : undefined;
   // 保留字段只允许由当前写入流程生成。
   const metadata = { ...args.metadata };
+  stampDevice(metadata, args[clientDevice] || deviceIdentity(cfg, dir, true), args.deviceScope, args.text);
   delete metadata.observationOrigin;
   if (args.factType === 'observation' && !args.autoCaptureFallback) metadata.observationOrigin = 'manual';
   for (const field of ['chunkRequest', 'chunkTotal', 'splitRequest', 'splitTotal', 'splitIndex', 'explicitLinks']) delete metadata[field];
@@ -308,7 +316,11 @@ async function prepareRetain(cfg, dir, args, dedupMode) {
         } else {
           for (const fact of facts) {
             const clean = defenseApply(cfg, fact.text);
-            units.push(normalizeUnit({ ...fact, text: clean.text, links: [...(args.links || []), ...fact.links] }));
+            // A conversation can contain both portable decisions and a
+            // machine-local checkout. Classify each extracted fact separately.
+            const metadata = { ...fact.metadata };
+            stampDevice(metadata, { id: args.metadata.sourceDevice, name: args.metadata.sourceDeviceName }, args.deviceScope, clean.text);
+            units.push(normalizeUnit({ ...fact, text: clean.text, metadata, links: [...(args.links || []), ...fact.links] }));
           }
         }
       }

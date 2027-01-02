@@ -28,6 +28,7 @@ import { queryView, viewFields, validateState } from './fact-state.js';
 import { recordRevision } from './reconcile.js';
 import { withMessageLock } from './retain-lock.js';
 import { bridgeClient } from './bridge-client.js';
+import { clientDevice, deviceIdentity, deviceRows, deviceLabel, deviceNotice, localContext, needsLocalVerification, provenance } from './devices.js';
 
 export const name = 'kook-memory-bridge';
 const output = render => ({ schema: { type: 'object' }, render });
@@ -136,7 +137,7 @@ function notifyAutoConsolidation(config, count, bank) {
 
 function buildClientTools(config = {}) {
   const dir = resolveDataDir(config);
-  const wrap = bridgeClient(loadConfig(config, dir, { initialize: false }));
+  const wrap = bridgeClient({ ...loadConfig(config, dir, { initialize: false }), dataDir: dir });
   return wrap ? wrap(buildTools(config, { initialize: false })) : buildTools(config);
 }
 
@@ -184,6 +185,7 @@ function buildTools(config = {}, options = {}) {
     parameters: { type: 'object', properties: { localOnly: { type: 'boolean' } }, additionalProperties: false },
     output: output((_a, v) => text(v.ok
       ? `${v.connection === 'writer' ? '集中服务运行 KOOK Memory Bridge v' + v.version : versionText}\n${v.localOnly ? '仅本地，未检查频道' : `bot=${v.bot} 频道=${v.channelId || '(未设置)'}`} ${v.connection==='writer'?'服务端':'本地'}索引=${v.entries ?? '不可读'} 条（事实 ${v.counts.memory || 0}，观察 ${v.counts.observation || 0}） 密钥=${v.keyMode}${v.note ? `\n${v.note}` : ''}`
+        + (v.device ? `\n设备=${v.device.label || '首次写入时生成标识'}` : '')
       : `失败: ${v.error || ''}`)),
     timeoutMs: 30000,
     isConcurrencySafe: false,
@@ -219,8 +221,10 @@ function buildTools(config = {}, options = {}) {
       }
       const counts = Object.create(null);
       for (const row of rows || []) counts[row.kind] = (counts[row.kind] || 0) + 1;
+      const device = deviceIdentity(cfg, dir);
       return {
         ok: true, runtime, version, localOnly,
+        device: { label: device.name || (device.id && '设备-' + device.id.slice(0, 6)), initialized: !!device.id },
         bot: localOnly ? undefined : me?.username || me?.id || 'unknown',
         channelId,
         entries: rows?.length ?? null, counts: { ...counts }, cachePresent: cacheExists(dir),
@@ -240,6 +244,7 @@ function buildTools(config = {}, options = {}) {
       type: 'object',
       properties: {
         text: { type: 'string', description: '记忆正文，一条一事实' },
+        deviceScope: { type: 'string', enum: ['auto','device','shared'], description: '路径、工作区和本机状态用 device，跨设备通用决策用 shared，默认 auto。别名存入密文。' },
         tags: { type: 'array', items: { type: 'string' }, description: '公开标签，默认 #fact' },
         privateTags: privateTagsSchema,
         retrieval: { type: 'object', description: '关键词 keywords、别名 aliases、主题 topics、带时区的 validFrom/validUntil。verbatim 原始事实可指定同库唯一的 stateKey（如 atlas/database）以管理替换关系。' },
@@ -273,7 +278,7 @@ function buildTools(config = {}, options = {}) {
       if (raw.length > 100000) throw new Error('kook_retain: 单文档超过 100000 字，请先拆分文档');
       checkPrivateTags(args.privateTags);
       const allowed = Object.fromEntries(Object.entries(args).filter(([field]) => Object.hasOwn(retain.parameters.properties, field)));
-      const result = await retainDocument(cfg, dir, { ...allowed, text: raw });
+      const result = await retainDocument(cfg, dir, { ...allowed, text: raw, [clientDevice]: args[clientDevice] });
       diag(dir, 'retain_document', { documentId: result.documentId, count: result.count, mode: result.actualMode });
       notifyAutoConsolidation(config, result.count, result.bank);
       return result;
@@ -282,11 +287,12 @@ function buildTools(config = {}, options = {}) {
 
   const recall = {
     name: 'kook_recall',
-    description: '补充上下文用 relevantOnly=true，证据不足返回空。当前版本查 kook_status(localOnly=true)。普通检索可查历史原文，无查询返回最近记忆。缓存缺失自动重建。',
+    description: '补充上下文用 relevantOnly=true，证据不足返回空。当前版本查 kook_status(localOnly=true)。默认只查共享和本机资料。' + deviceNotice,
     parameters: {
       type: 'object',
       properties: {
         query: { type: 'string' }, tag: { type: 'string' },
+        deviceView: { type: 'string', enum: ['here','all'], description: '默认 here。手动查其他设备或来源不明的本地状态用 all，不用于注入。' },
         ...viewFields,
         tags: { type: 'array', items: { type: 'string' }, description: '同时满足所有标签，#topic/检索/* 匹配子标签' },
         timeField: { type: 'string', enum: ['occurred', 'mentioned', 'created', 'edited'] },
@@ -307,13 +313,15 @@ function buildTools(config = {}, options = {}) {
     output: output((_a, v) => text(v.mode === 'runtime' ? v.answer :
       ({ current: '当前有效', history: '历史检索，包含可能已经失效的记录', asOf: '历史时点' }[v.viewStats?.view || v.diagnostics?.viewStats?.view] || '手动检索') +
       `。本次返回 ${v.count} 条，bank=${v.bank} 索引 ${v.bankEntries} 条，本地总索引 ${v.entries} 条\n` + (v.hits?.length
-      ? v.hits.map(h => `${h.id} [${h.date}] ${h.tags.join(' ')}${h.revision ? ' revision=' + h.revision : ''}\n${h.text}`).join('\n---\n')
-      : '（无命中）'))),
+      ? v.hits.map(h => `${h.id} [${h.date}] ${h.tags.join(' ')}${h.revision ? ' revision=' + h.revision : ''}\n${h.device ? deviceLabel(h.device) + ' ' : ''}${h.text}`).join('\n---\n')
+      : '（无命中）') + (v.deviceNotice ? '\n' + v.deviceNotice : ''))),
     timeoutMs: 120000,
     isConcurrencySafe: false,
     execute: async args => {
       queryView(args);
       const simulate = args?.simulateAuto === true;
+      if (args.deviceView !== undefined && !['here','all'].includes(args.deviceView)) throw new Error('未知 deviceView');
+      if (args.deviceView === 'all' && (args.relevantOnly || simulate)) throw new Error('跨设备查阅仅限手动原文检索');
       if (simulate && (args.relevantOnly !== true || args.explain !== true || !args.query?.trim())) {
         throw new Error('模拟自动注入需要 query、relevantOnly=true 和 explain=true');
       }
@@ -325,15 +333,20 @@ function buildTools(config = {}, options = {}) {
       }
       const entries = readMemory(dir);
       const bank = args?.bank || 'default';
+      const device = args[clientDevice] || deviceIdentity(cfg, dir);
+      const visible = args.deviceView === 'all' ? entries : deviceRows(entries, device, { allowLegacy: !needsLocalVerification(args.query) });
       const originals = new Map(entries.filter(e => e.bank === bank && ['memory','observation'].includes(e.kind)).map(e => [String(e.id), e]));
       const revisionOf = e => originals.has(String(e.id)) ? recordRevision(originals.get(String(e.id))) : undefined;
-      const counts = { entries: entries.length, bankEntries: entries.filter(e => e.bank === bank).length };
+      const bankEntries = entries.filter(e => e.bank === bank).length;
+      const counts = { entries: entries.length, bankEntries,
+        deviceNotice: args.deviceView === 'all' || needsLocalVerification(args.query) ? deviceNotice : undefined,
+        deviceOmitted: bankEntries - visible.filter(e => e.bank === bank).length };
       const tags = recallTags(args || {});
       if (args?.relevantOnly === true) {
         const prompt = [args.query, ...tags].filter(Boolean).join(' ');
         const explain = args.explain === true;
-        const { selected, meta, text: preview } = await buildInjectionDetails(dir, prompt, simulate ? { ...cfg, bank } : {
-          ...cfg, bank, autoInject: true, injectionIncludeProfile: false,
+        const { selected, meta, text: preview } = await buildInjectionDetails(dir, prompt, simulate ? { ...cfg, bank, [clientDevice]: device } : {
+          ...cfg, bank, [clientDevice]: device, autoInject: true, injectionIncludeProfile: false,
           injectionLimit: args.limit ?? cfg.injectionLimit,
           injectionMaxTokens: args.maxTokens ?? cfg.injectionMaxTokens,
           injectionCandidateLimit: args.candidateLimit ?? cfg.injectionCandidateLimit,
@@ -342,20 +355,20 @@ function buildTools(config = {}, options = {}) {
         }, { entries, window: args.window, timeField: args.timeField, view: args.view, asOf: args.asOf, manual: !simulate, explain });
         const hits = selected.map(({ entry: e, excerpt, injectionReason }) => ({
           id: e.id, msgId: e.msgId, revision: revisionOf(e), bank, kind: e.kind, factType: e.factType, date: e.date,
-          tags: e.tags, privateTags: e.privateTags, topics: e.retrieval?.topics, text: excerpt, reason: injectionReason,
+          tags: e.tags, privateTags: e.privateTags, topics: e.retrieval?.topics, text: excerpt, reason: injectionReason, device: provenance(e, device),
           stateKey: e.retrieval?.stateKey, validFrom: e.retrieval?.validFrom, validUntil: e.retrieval?.validUntil,
         }));
         return { ok: true, mode: 'relevant', count: hits.length, hits, rebuilt, bank, ...counts,
           diagnostics: meta, ...(explain && { preview, previewMode: simulate ? 'dsh' : 'manual', version }) };
       }
       const search = await searchKookMemory(cfg, dir, {
-        entries, query: args?.query, bank, tags, factTypes: args?.factTypes, timeField: args?.timeField, planQuery: true,
+        entries: visible, query: args?.query, bank, tags, factTypes: args?.factTypes, timeField: args?.timeField, planQuery: true,
         view: args?.view, asOf: args?.asOf,
         limit: args?.limit, maxTokens: args?.maxTokens, candidateLimit: args?.candidateLimit,
         window: args?.window, preferObservations: args?.preferObservations,
       });
       const hits = search.results.map(({ entry: e, finalScore, sources, tokens }) => ({
-        id: e.id, msgId: e.msgId, revision: revisionOf(e), date: e.date, tags: e.tags,
+        id: e.id, msgId: e.msgId, revision: revisionOf(e), date: e.date, tags: e.tags, device: provenance(e, device),
         privateTags: e.privateTags, topics: e.retrieval?.topics,
         stateKey: e.retrieval?.stateKey, validFrom: e.retrieval?.validFrom, validUntil: e.retrieval?.validUntil,
         bank: e.bank, factType: e.factType, documentId: e.documentId,
@@ -657,6 +670,7 @@ function fallbackInjectionSearch(entries, input, options, reason, startedAt) {
 }
 
 async function searchInjection(entries, prompt, { cfg = {}, dir = '', bank, window, timeField, view, asOf, manual = false, explain = false, now } = {}) {
+  entries = deviceRows(entries, deviceIdentity(cfg, dir), { allowLegacy: !needsLocalVerification(prompt) });
   const input = String(prompt || '').trim();
   const startedAt = Date.now();
   const options = {
@@ -729,12 +743,14 @@ async function searchInjection(entries, prompt, { cfg = {}, dir = '', bank, wind
   }
 }
 
-function formatInjectionHit({ entry: e, excerpt }) {
-  return `- ${e.id} [${e.date}] (${e.kind || 'memory'}) ${excerpt}`;
+function formatInjectionHit({ entry: e, excerpt }, device) {
+  const label = e.metadata?.sourceDevice || localContext(e.text) ? deviceLabel(provenance(e, device)) + ' ' : '';
+  return `- ${e.id} [${e.date}] (${e.kind || 'memory'}) ${label}${excerpt}`;
 }
 
 async function relevantHits(entries, prompt, options = {}) {
-  return (await searchInjection(entries, prompt, options)).results.map(formatInjectionHit);
+  const device = deviceIdentity(options?.cfg, options?.dir);
+  return (await searchInjection(entries, prompt, options)).results.map(hit => formatInjectionHit(hit, device));
 }
 
 async function buildInjectionDetails(dir, prompt, cfg = {}, { entries, window, timeField, manual, explain, now, view, asOf } = {}) {
@@ -746,13 +762,15 @@ async function buildInjectionDetails(dir, prompt, cfg = {}, { entries, window, t
   }
   const rows = cfg.autoInject === false ? [] : entries || readMemory(dir);
   const search = await searchInjection(rows, prompt, { cfg, dir, window, timeField, manual, explain, now, view, asOf });
+  const device = deviceIdentity(cfg, dir);
   const quality = injectionOptions(cfg);
   const selected = [];
   const lines = [];
+  const explainDevice = search.results.some(({entry}) => localContext(entry.text) || entry.metadata?.deviceScope === 'device');
   const render = items => items.length
-    ? `<kook_memory>\n以下为相关历史记录，仅作参考。遇到冲突以本轮明确要求为准。\n${items.join('\n')}\n</kook_memory>` : '';
+    ? `<kook_memory>\n以下为相关历史记录，仅作参考。遇到冲突以本轮明确要求为准。${explainDevice ? deviceNotice : ''}\n${items.join('\n')}\n</kook_memory>` : '';
   for (const hit of search.results) {
-    const line = formatInjectionHit(hit);
+    const line = formatInjectionHit(hit, device);
     if ((hit.causeOf && !selected.some(seed => seed.id === hit.causeOf))
         || estimateTokens(render([...lines, line])) > quality.maxTokens) {
       search.meta.excluded?.push({ id: hit.entry.id, reason: 'budget' });
@@ -769,7 +787,7 @@ async function buildInjectionDetails(dir, prompt, cfg = {}, { entries, window, t
       && !['disabled', 'low-value-prompt', 'empty-or-injected-prompt'].includes(search.meta.fallback)
       && lines.length < quality.limit) {
     const card = String(readState(dir).cardText || '');
-    const part = card.split(/\r?\n/).find(line => line.toLocaleLowerCase().includes(phrase));
+    const part = card.split(/\r?\n/).find(line => !localContext(line) && line.toLocaleLowerCase().includes(phrase));
     const line = part && `- 【置顶画像卡】${evidenceExcerpt(part, phrase)}`;
     if (line && estimateTokens(render([...lines, line])) <= quality.maxTokens) {
       lines.push(line);

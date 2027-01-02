@@ -1,5 +1,6 @@
 node_modules/
 /dist/
+device.id
 /.verify/
 **/index.jsonl
 **/vectors.json

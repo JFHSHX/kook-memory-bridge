@@ -508,16 +508,63 @@ async function runAction(name, el, value) {
         },
         '已删除记忆',
       );
-    case 'new-model':
+    case 'model-plan': {
+      const ticket = ++inspection;
+      const plan = await api('tools/kook_mental_model', { action: 'plan', bank: d.bank });
+      if (ticket !== inspection || d !== state.data || state.page !== 'models') return;
+      d.proposals = plan.proposals;
+      const s = plan.summary;
+      const labels = {
+        missing: '缺少来源',
+        unverified: '来源未核实',
+        stale: '来源过期',
+        restricted: '设备范围受限',
+        newFacts: '有新事实',
+        edited: '已编辑',
+        inactive: '已失效',
+        notGenerated: '尚未生成',
+        superseded: '已被替换',
+        conflict: '有冲突',
+        future: '尚未生效',
+      };
+      dialog(
+        '检查覆盖范围',
+        `<div class="form-body details">
+        <p>${s.models} 个模型中有 ${s.ready} 个可用于检索。共享范围内有 ${s.sharedFacts} 条事实和 ${s.activeObservations} 条有效观察。</p>
+        <small>全库另有 ${s.unverified} 条观察待核实，${s.staleObservations} 条观察已失效。</small>
+        ${plan.existing
+          .map(
+            (
+              m,
+            ) => `<div><strong>${esc(d.models.find((r) => r.modelId === m.modelId)?.name || m.modelId)}</strong>
+          <p>${m.scoped ? '按标签' : '全库'} · ${m.scopeFacts} 条候选事实 · ${m.references} 条引用</p>
+          <small>${
+            Object.entries(m.reasons)
+              .map(([k, n]) => esc(labels[k] || k) + ' ' + n)
+              .join(' · ') || '可用'
+          }</small></div>`,
+          )
+          .join('')}
+        <h3>建议关注的主题</h3>
+        <small>只分析本地公开标签。至少有三份文档支持，点选后可编辑。预览不会创建或刷新模型。</small>
+        ${plan.proposals.map((p, i) => button('new-model', 'plus', p.tag + ' · ' + p.facts + ' 条事实 / ' + p.documents + ' 份文档', 'secondary', i)).join('') || '<p>没有满足条件的新主题。</p>'}
+      </div>`,
+      );
+      break;
+    }
+    case 'new-model': {
+      const proposal = value ? d.proposals?.[Number(value)] : null;
       dialog(
         '新建心智模型',
-        `<form id="new-model"><div class="form-body">
-        <label>模型名称<input name="name" required autofocus maxlength="64" placeholder="例如 沟通偏好"></label>
-        <label>持续关注的问题<textarea name="sourceQuery" rows="4" required placeholder="我在工作中有哪些沟通习惯？"></textarea></label>
+        `<form id="new-model" data-id="${esc(proposal?.modelId)}"><div class="form-body">
+        <label>模型名称<input name="name" required autofocus maxlength="64" value="${esc(proposal?.name)}" placeholder="例如 沟通偏好"></label>
+        <label>公开标签范围<input name="scope" value="${esc(proposal?.tag)}" placeholder="逗号分隔，留空使用全库"></label>
+        <label>持续关注的问题<textarea name="sourceQuery" rows="4" required placeholder="我在工作中有哪些沟通习惯？">${esc(proposal?.sourceQuery)}</textarea></label>
         <small>创建后可通过刷新模型生成摘要。刷新需要可用的语言模型。</small>
       </div>${formFooter('创建模型')}</form>`,
       );
       break;
+    }
     case 'refresh-model':
       return commit('tools/kook_mental_model', { action: 'refresh', modelId: value }, '模型刷新完成');
     case 'preview-recent':
@@ -606,7 +653,12 @@ async function submit(form) {
     case 'new-model':
       return commit(
         'mental-models',
-        { name: fields.name.trim(), sourceQuery: fields.sourceQuery.trim() },
+        {
+          modelId: form.dataset.id || undefined,
+          name: fields.name.trim(),
+          sourceQuery: fields.sourceQuery.trim(),
+          scope: splitFields(fields.scope).map((t) => (t.startsWith('#') ? t : '#' + t)),
+        },
         '已创建心智模型',
       );
     case 'write': {
@@ -632,7 +684,11 @@ async function submit(form) {
         return commit('tools/kook_edit', { ...body, id, expectedRevision: saved.revision }, '已更新记忆');
       }
       if (fields.mode === 'verbatim' || fields.mode === 'chunks') body.entities = splitFields(fields.entities);
-      return commit('retain', { ...body, mode: fields.mode, factType: fields.factType }, '已写入');
+      return commit(
+        'retain',
+        { ...body, mode: fields.mode, factType: fields.factType, deviceScope: fields.deviceScope },
+        '已写入',
+      );
     }
     case 'ask': {
       const reflect = state.page === 'reflect';
@@ -645,6 +701,7 @@ async function submit(form) {
         : {
             query,
             relevantOnly: related,
+            deviceView: fields.mode === 'devices' ? 'all' : 'here',
             explain: related,
             simulateAuto,
             limit: simulateAuto ? undefined : Number(fields.limit),

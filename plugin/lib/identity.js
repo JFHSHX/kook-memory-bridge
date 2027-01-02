@@ -20,6 +20,8 @@ export const runtime = Object.freeze({
     'incrementalSync',
     'scopedReaders',
     'observationEvidence',
+    'deviceScope',
+    'mentalModelPlan',
   ]),
 });
 export const versionText = `当前进程运行 KOOK Memory Bridge v${version}。支持相关性筛选、召回解释、私有标签和历史时点查询。此版本仅代表本进程，不能据此判断 GitHub 最新发布或 KOOK 客户端版本。`;

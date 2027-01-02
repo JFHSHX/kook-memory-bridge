@@ -1,9 +1,14 @@
 import { canonicalTag, cleanAliases, cleanTerm, containsTerm, fold, genericTerms, versionTokens } from './retrieval-hints.js';
+import { conceptQuestion, requestedField } from './question-cues.js';
 
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 const vocabulary = {
   '缓存': ['cache'], '审核失败': ['审核未通过', '未通过审核', '没通过审核', '审核不通过', '审核被拒'],
-  '抽取': ['提取'], '切分': ['拆分', '拆开', '拆成', '分割'],
+  '抽取': ['提取'], '切分': ['拆分', '拆开', '拆成', '分割', '切成小段', '分成小段', '切成几段', '分成几段', '分块', '分段'],
+  '空抽取': ['空提取', '提取为空', '抽取为空', '抽取结果为空', '提取结果为空', '未抽取到', '未提取到', '提取不到', '抽取不到'],
+  '短文本': ['短消息', '短内容', '短记忆'],
+  '旧记录': ['旧记忆', '老记录'], '跳过': ['略过'], '隔离': [],
+  '重试': ['再次尝试', '重新尝试', '退避重试'],
   '调整到': ['调整至', '调到', '调至', '改至'], '单条': ['一条'],
   '超限': ['超过上限', '超出上限', '超过字数上限', '超出字数限制', '超过长度限制'],
   embedding: ['向量模型', '向量检索', '嵌入模型', '向量服务', '向量化'],
@@ -96,6 +101,20 @@ function dictionary(entries, query, configured, plan, versions) {
   }
   synonyms(plan.aliases || {}, 'query');
   synonyms(vocabulary, 'builtin');
+  if (/重复|去重/.test(query) && /抓取|重试|写入|文档|脚本|执行|运行|同步|导入|保存|上传|发送/.test(query)) {
+    register('重复', { key: '重复', variants: ['重复', '幂等', '去重'], origin: 'builtin' });
+  }
+  if (query.includes('发送失败')) register('发送失败', {
+    key: '发送失败', variants: ['发送失败', '上传失败', '传输失败', '发送受限', '发不出去', '传不上去'], origin: 'builtin',
+    pattern: /传输预算(?:不足|超限|溢出)|超出传输预算/u,
+  });
+  if (/切分|拆分|切成|分成|分段|分块/.test(query)) {
+    synonyms({ '过长': ['太长', '超长', '长度超限', '超限', '字数上限'] }, 'builtin');
+  }
+  const operation = query.match(/自动[\p{Script=Han}]{2,4}(?=失败)/u)?.[0];
+  if (operation) register(operation, { key: operation, variants: [operation], origin: 'operation' });
+  const field = requestedField(query);
+  if (field) register(field.surface, { key: field.variants[0], variants: field.variants, origin: 'field' });
   if (containsTerm(query, 'kook')) register('记忆桥', { key: '记忆桥', variants: ['记忆桥', 'memory-bridge'], origin: 'builtin' });
   const count = countSignal(entries, query);
   if (count) {
@@ -156,8 +175,7 @@ function concepts(query, dictionary) {
 }
 
 export function lexicalSignals(entries, input, { keywordAliases, plan = {} } = {}) {
-  let query = fold(input).slice(0, 1024)
-    .replace(/(?:时会|后会|时|后)?(?:怎么|如何|怎样)(?:处理|解决|应对|处置|操作)(?:呢)?[?？]?$/u, '');
+  let query = conceptQuestion(input);
   const versions = versionTokens(query);
   if (versions.size) query = query.replace(/发布(?:的)?主题(?=[是吗?？]|$)/u, '发布')
     .replace(/版本(?:号)?|有哪些变化|有什么变化|(?<![\w.-])versions?\b/gu, ' ');
@@ -165,6 +183,7 @@ export function lexicalSignals(entries, input, { keywordAliases, plan = {} } = {
   if (!entries.length || !query) return new Map();
   const groups = concepts(query, dictionary(entries, query, keywordAliases, plan, versions));
   const structured = groups.some(g => g.origin);
+  const fieldQuery = groups.some(g => g.origin === 'field');
   if (!structured && groups.length < 2) return new Map();
   const signals = new Map();
   // A question asking for a particular property cannot be answered by the
@@ -211,9 +230,11 @@ export function lexicalSignals(entries, input, { keywordAliases, plan = {} } = {
       if (hits.length || conflict) signals.set(entry, { conflict, bonus: 0, conceptMask, terms: [] });
       continue;
     }
-    const conflict = missingAttribute || groups.every(g => g.origin==='attribute') ||
+    const conflict = missingAttribute || groups.every(g => g.origin==='attribute' || g.origin==='field') ||
+      (fieldQuery && missing.some(g => focal(g) && g.origin !== 'query')) ||
+      missing.some(g => g.key === '空抽取' || g.key === '发送失败' || g.origin === 'operation') ||
       missing.some(g => g.origin==='attribute' || actions.has(g.key) || g.key === '偏好' || (focal(g) &&
-      ['alias', 'configured', 'entity', 'project'].includes(g.origin)))
+      ['alias', 'configured', 'entity', 'project', 'field'].includes(g.origin)))
       || (partial && missing.some(focal))
       || (groups.some(focal) && !hits.some(h => focal(h.group)));
     const anchored = hits.some(({ group, term }) => group.origin && (focal(group) || hits.length >= 2)

@@ -20,6 +20,8 @@ import { queryView, viewFields, selectView } from './fact-state.js';
 import { validateCron } from './cron.mjs';
 import { withMessageLock } from './retain-lock.js';
 import { recordRevision } from './reconcile.js';
+import { clientDevice, deviceRows } from './devices.js';
+import { modelPlan } from './model-plan.js';
 
 const output = render => ({ schema: { type: 'object' }, render });
 const text = value => [{ type: 'text', text: value }];
@@ -73,7 +75,7 @@ export function createAdvancedTools(cfg, dir) {
       const client = createLLMClient(cfg);
       const limit = Math.max(1, Math.min(20, Number(args.limit) || 6));
       const result = await runReflectAgent({
-        cfg, dir, question: args.question, bank, limit, maxTokens: args.maxTokens || 6000, view: args.view, asOf: args.asOf,
+        cfg: { ...cfg, [clientDevice]: args[clientDevice] }, dir, question: args.question, bank, limit, maxTokens: args.maxTokens || 6000, view: args.view, asOf: args.asOf,
         tags: args.tags || [], client, maxIterations: args.maxIterations || cfg.reflectMaxIterations || 10,
         decisionModel: args.decisionModel ?? cfg.decisionModel ?? true,
       });
@@ -107,7 +109,7 @@ export function createAdvancedTools(cfg, dir) {
       if (!bankConfig.enableObservations) {
         return { ok: true, mode: 'disabled', created: 0, updated: 0, deleted: 0, skipped: 0, note: '当前 bank 已关闭 observations' };
       }
-      const active = selectView(rows.filter(e => e.bank === bank), { view: 'current' });
+      const active = selectView(deviceRows(rows.filter(e => e.bank === bank)), { view: 'current' });
       const raw = active.filter(e => e.kind === 'memory');
       const rawById = new Map(raw.map(f => [idOf(f), f]));
       const observations = active.filter(e => e.kind === 'observation' && e.metadata?.observationOrigin !== 'linked' && !observationsAreStale(e, rawById));
@@ -229,11 +231,11 @@ export function createAdvancedTools(cfg, dir) {
 
   const mentalModelTool = {
     name: 'kook_mental_model',
-    description: '管理预写心智模型：list/get/create/refresh/delete；scoped stale、watermark、full/delta 刷新，未变块保留，读取不调用 LLM。',
+    description: '心智模型。plan 离线诊断引用和主题候选，不写入或调用模型。list/get 读取，create 建立，refresh 需要 LLM，delete 删除。',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'get', 'create', 'refresh', 'delete'] },
+        action: { type: 'string', enum: ['list', 'plan', 'get', 'create', 'refresh', 'delete'] },
         bank: { type: 'string' }, modelId: { type: 'string' }, msgId: { type: 'string' },
         name: { type: 'string' }, sourceQuery: { type: 'string' },
         tags: { type: 'array', items: { type: 'string' } }, scope: { type: 'array', items: { type: 'string' } },
@@ -243,18 +245,24 @@ export function createAdvancedTools(cfg, dir) {
       required: ['action'], additionalProperties: false,
     },
     output: output((_a, v) => text(v.ok
-      ? (v.action === 'list' ? `mental models: ${v.models.map(m => `${m.modelId}${m.stale ? '(stale)' : ''}`).join(', ') || '(空)'}`
+      ? (v.action === 'plan' ? JSON.stringify(v, null, 2)
+        : v.action === 'list' ? `mental models: ${v.models.map(m => `${m.modelId}${m.stale ? '(stale)' : ''}`).join(', ') || '(空)'}`
         : `${v.action} ${v.modelId || ''}${v.refreshed === false ? '：无需刷新' : ''}\n${v.content || ''}`)
       : `失败: ${v.error || ''}`)),
     timeoutMs: 300000,
     isConcurrencySafe: false,
     execute: async (args = {}) => {
-      await ensureCache();
       const action = args.action;
       const bank = args.bank || 'default';
+      if (action === 'plan') {
+        if (!cacheExists(dir)) throw new Error('没有本地索引，无法生成主题建议');
+        return modelPlan(readMemory(dir), bank);
+      }
+      await ensureCache();
       const rows = readMemory(dir);
       const models = groupMentalModels(rows.filter(e => e.bank === bank));
-      const active = selectView(rows.filter(e => e.bank === bank), { view: 'current' });
+      const portable = deviceRows(rows.filter(e => e.bank === bank));
+      const active = selectView(portable, { view: 'current', forAnswer: true });
       if (action === 'list') {
         return { ok: true, action, models: models.map(m => ({
           modelId: m.modelId, msgId: m.msgId, name: m.payload?.name, stale: isMentalModelStale(m, active),
@@ -284,7 +292,7 @@ export function createAdvancedTools(cfg, dir) {
       const configuredTimeout = Number(cfg.mentalModelTimeoutMs);
       const mentalModelTimeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 120000;
       const search = await searchKookMemory(cfg, dir, {
-        query: model.payload?.sourceQuery || model.question, bank, entries: rows, scope: model.scope,
+        query: model.payload?.sourceQuery || model.question, bank, entries: portable, scope: model.scope,
         limit: 20, maxTokens: 10000, preferObservations: true, forAnswer: true, view: 'current',
       });
       const sourceMemories = search.results.map(x => x.entry);
@@ -297,7 +305,7 @@ export function createAdvancedTools(cfg, dir) {
         return !row || row.metadata?.editedAt > model.payload.lastMemorySeenAt
           || (row.kind === 'observation' && observationsAreStale(row, facts));
       });
-      const full = args.full || invalidSource || !model.text.includes('<!-- mm:');
+      const full = args.full || invalidSource || !portable.some(r => idOf(r) === idOf(model)) || !model.text.includes('<!-- mm:');
       let content;
       if (full) {
         content = await client.complete(buildReflectPrompt({

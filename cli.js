@@ -20,7 +20,10 @@ const USAGE = `用法:
   node cli.js pin|unpin <id> [--bank NAME] | peek "<完整消息或密文>"
   node cli.js bank list|get|set [bank] [JSON配置]
   node cli.js reflect "问题" [bank] | consolidate [bank]
-  node cli.js mental list|get|create|refresh|delete [modelId] [sourceQuery]
+  node cli.js mental list|plan|get|create|refresh|delete [modelId] [sourceQuery]
+  node cli.js mental plan [bank]           本地检查模型覆盖范围，不刷新或创建模型
+  node cli.js retain "本机工作目录" --device-scope device
+  node cli.js recall "工作目录" --all-devices
 
 配置: ~/.dsh/kook-memory/config.json（可用 KOOK_MEMORY_HOME 覆盖）
 MCP: node plugin/bin/mcp-stdio.js`;
@@ -89,6 +92,12 @@ async function main() {
     bank = rest.splice(i, 2)[1];
   }
   let privateTags;
+  let deviceScope;
+  if (cmd === 'retain' && rest.includes('--device-scope')) {
+    const i = rest.indexOf('--device-scope');
+    if (!rest[i+1]) throw new Error('--device-scope 需要 auto、device 或 shared');
+    deviceScope = rest.splice(i, 2)[1];
+  }
   if (['retain', 'edit'].includes(cmd) && rest.includes('--private-tags')) {
     const index = rest.indexOf('--private-tags');
     if (rest[index + 1] === undefined) throw new Error('--private-tags 需要标签值，可用空字符串清空');
@@ -124,12 +133,14 @@ async function main() {
       return run('kook_rebuild', { incremental, dryRun: rest.includes('--dry-run'), allowEmpty });
     }
     case 'retain': return run('kook_retain', {
-      bank, privateTags,
+      bank, privateTags, deviceScope,
       text: rest[0] || '', tags: rest[1] ? rest[1].split(',') : undefined, mode: rest[2] || undefined,
     });
     case 'recall':
     case 'search': {
       const relevantOnly = rest.includes('--relevant-only');
+      const deviceView = rest.includes('--all-devices') ? 'all' : 'here';
+      if (deviceView === 'all') rest.splice(rest.indexOf('--all-devices'), 1);
       const option = key => {
         const i = rest.indexOf(key);
         if (i < 0) return;
@@ -138,7 +149,7 @@ async function main() {
       };
       const view = option('--view'), asOf = option('--as-of');
       const [query = '', bank = 'default'] = rest.filter(arg => arg !== '--relevant-only');
-      return run('kook_recall', { query, bank, relevantOnly, view, asOf });
+      return run('kook_recall', { query, bank, relevantOnly, view, asOf, deviceView });
     }
     case 'edit': return run('kook_edit', { bank, id: rest[0], text: rest.length > 1 ? rest.slice(1).join(' ') : undefined, privateTags, expectedRevision });
     case 'forget': return run('kook_forget', { bank, id: rest[0], expectedRevision });
@@ -147,7 +158,9 @@ async function main() {
     case 'bank': return run('kook_bank', { action: rest[0] || 'list', bank: rest[1], config: rest[2] ? JSON.parse(rest[2]) : undefined });
     case 'reflect': return run('kook_reflect', { question: rest[0] || '', bank: rest[1] || 'default' });
     case 'consolidate': return run('kook_consolidate', { bank: rest[0] || 'default' });
-    case 'mental': return run('kook_mental_model', {
+    case 'mental':
+      if (rest[0] === 'plan') return run('kook_mental_model', { action:'plan', bank:rest[1] || 'default' });
+      return run('kook_mental_model', {
       action: rest[0] || 'list', modelId: rest[1], sourceQuery: rest.slice(2).join(' ') || undefined,
     });
     case 'peek': {

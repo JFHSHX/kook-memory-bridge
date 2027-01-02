@@ -3,6 +3,7 @@ import { readMemory } from './core.js';
 import { activeDirectives, resolveBankConfig } from './banks.js';
 import { buildReflectPrompt, validateCitations } from './llm.js';
 import { queryView } from './fact-state.js';
+import { deviceRows, deviceIdentity } from './devices.js';
 import { runtimeQuestion, runtimeReply } from './identity.js';
 
 const idOf = entry => String(entry.id || entry.msgId);
@@ -38,7 +39,7 @@ export async function runReflectAgent({
   if (runtimeQuestion(question, { tags, view, asOf })) return runtimeReply(question);
   const resolved = queryView({ query: question, view, asOf, forAnswer: true });
   const limits = { forAnswer: true, view: asOf ? 'auto' : resolved, asOf, tags };
-  const rows = readMemory(dir);
+  const rows = deviceRows(readMemory(dir), deviceIdentity(cfg, dir));
   const toolTrace = [];
   const decisions = [];
   const seenQueries = new Set();

@@ -271,6 +271,7 @@ function queryView(state) {
                 ['related', '相关性筛选'],
                 ['simulate', '模拟 DSH 注入'],
                 ['all', '普通召回'],
+                ['devices', '跨设备查原文'],
               ],
               state.ask?.mode,
             )}</select>${icon('chevron-down', 14)}</label>
@@ -288,6 +289,8 @@ function traceView(result, find) {
   const reasons = {
     conflict: '检索线索冲突',
     version: '版本号与问题不符',
+    attribute: '正文缺少问题所问的属性',
+    unreleased: '记录仅提到尚未发布的版本',
     'less-specific': '已有记录覆盖更多提问线索',
     name: '名称未匹配',
     weak: '相关证据不足',
@@ -383,6 +386,7 @@ export function answerView(result, state) {
     label +
     scope +
     overview +
+    (result.deviceNotice ? `<p class="muted">${esc(result.deviceNotice)}</p>` : '') +
     (result.answer ? `<article class="panel prose">${esc(result.answer)}</article>` : '') +
     (rows.length
       ? `<h3>${state.page === 'recall' ? '召回结果' : '检索证据'} · ${rows.length}</h3><div class="memory-list">` +
@@ -397,7 +401,9 @@ export function answerView(result, state) {
                   : '';
             const full = find(row.id);
             if (full?.modelId) return button('model', 'brain-circuit', full.name, 'secondary', full.modelId);
-            return memoryRow({ ...full, ...row }, badge ? `<small>${esc(badge)}</small>` : '', true);
+            const source = row.device ? row.device.source + (row.device.scope === 'device' ? ' · 设备相关' : ' · 共享') : '';
+            const note = [source, badge].filter(Boolean).join(' · ');
+            return memoryRow({ ...full, ...row }, note ? `<small>${esc(note)}</small>` : '', true);
           })
           .join('') +
         '</div>'
@@ -493,7 +499,7 @@ export function pageView(state) {
     body = listToolbar(state) + `<div id="results">${resultsView(state)}</div>`;
   } else if (state.page === 'models') {
     body =
-      `<div class="toolbar"><p class="muted">共 ${d.models.length} 个模型</p>${d.readOnly ? '' : button('new-model', 'plus', '新建模型', 'secondary')}</div>` +
+      `<div class="toolbar"><p class="muted">共 ${d.models.length} 个模型</p>${d.readOnly ? '' : button('model-plan', 'scan-search', '检查覆盖范围', 'secondary') + button('new-model', 'plus', '新建模型', 'secondary')}</div>` +
       (d.models.length
         ? d.models
             .map(
@@ -526,7 +532,9 @@ export function memoryForm(state, row) {
               'world',
             )}</select></label>
       <label>写入方式<select name="mode">${options([['verbatim', '原文保存'], ['chunks', '自动分块'], ...(state.data.features.llm ? fields.slice(2, 4) : [])], 'verbatim')}</select></label></div>
-      <label id="entity-field">关联实体<input name="entities" placeholder="例如 KOOK, Hindsight"></label>`
+      <label id="entity-field">关联实体<input name="entities" placeholder="例如 KOOK, Hindsight"></label>
+      <label>设备范围<select name="deviceScope"><option value="auto">自动判断</option><option value="shared">跨设备共享</option><option value="device">仅本机上下文</option></select></label>
+      <small>网页中的本机指运行服务的设备。此设置只控制检索，持有库权限的设备仍可查看原文。</small>`
       }
       <label>私有标签 <small>仅密文可见，逗号分隔</small><input name="privateTags" value="${esc(row?.privateTags?.join(', '))}" placeholder="#project/银杉, #topic/检索"></label>
       <label>公开标签 <small>在 KOOK 频道明文显示</small><input name="tags" value="${esc(row?.tags?.join(', '))}" placeholder="#fact"></label>
@@ -587,6 +595,8 @@ export function detail(row, state) {
   }
   const info = [
     ['写入时间', time(row.ts, true)],
+    ['来源设备', row.device?.source],
+    ['使用范围', row.device && (row.device.scope === 'device' ? '设备相关 · 请核实当前工作区' : '共享')],
     ['发生时间', row.occurredStart && time(row.occurredStart, true)],
     ['提及时间', row.mentionedAt && time(row.mentionedAt, true)],
     ['编辑时间', row.editedAt && time(row.editedAt, true)],

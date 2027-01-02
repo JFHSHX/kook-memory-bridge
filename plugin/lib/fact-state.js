@@ -1,5 +1,6 @@
 import { fold, isInactive, isoInstant, stateKey, versionTokens } from './retrieval-hints.js';
 import { observationsAreStale } from './consolidation.js';
+import { deviceKey } from './devices.js';
 
 export const viewFields = {
   view: {
@@ -92,7 +93,7 @@ export function factStates(rows, at = Date.now(), { snapshot = false } = {}) {
       states.set(id, 'future');
       continue;
     }
-    const slot = JSON.stringify([row.bank || 'default', hints.stateKey]);
+    const slot = JSON.stringify([row.bank || 'default', deviceKey(row), hints.stateKey]);
     const head = heads.get(slot);
     if (!head || when > head.when) {
       for (const old of head?.rows || []) states.set(idOf(old), 'superseded');

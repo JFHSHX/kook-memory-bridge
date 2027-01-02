@@ -1,4 +1,5 @@
 import { canonicalTag, isInactive } from './retrieval-hints.js';
+import { deviceKey } from './devices.js';
 
 const CONTINUATIONS = new Set([
   '继续', '好的', '好', '嗯', '是的', '对', '没错', '没问题', '可以', '行', '收到', '了解', '明白',
@@ -34,6 +35,7 @@ export function shouldSkipAutoCapture(session, prompt, assistant) {
 const sorted = values => [...new Set(values || [])].sort();
 const tags = values => sorted((values || []).map(canonicalTag));
 const systemFields = new Set([
+  'sourceDevice', 'sourceDeviceName', 'deviceScope',
   'mode', 'chunkIndex', 'contentHash', 'extractionIndex', 'linkPruned', 'explicitLinks', 'hintsPruned',
   'duplicateOf', 'duplicateMatch', 'duplicateScore', 'embeddingFallback', 'embeddingSkipped', 'editedAt',
 ]);
@@ -50,7 +52,7 @@ export function factScope(entry) {
   const links = (entry.links || []).slice(0, explicit);
   const custom = Object.keys(meta).filter(key => !systemFields.has(key)).sort().map(key => [key, meta[key]]);
   return JSON.stringify([
-    entry.bank || 'default', entry.factType || 'world', entry.occurredStart, entry.occurredEnd, entry.context || null,
+    entry.bank || 'default', deviceKey(entry), entry.factType || 'world', entry.occurredStart, entry.occurredEnd, entry.context || null,
     tags(entry.tags || ['#fact']), tags(entry.privateTags), tags(hints.topics), sorted(hints.keywords), aliases,
     hints.purpose, hints.status, hints.validUntil, hints.stateKey, hints.validFrom, sorted(entry.scope), custom,
     sorted((entry.entities || []).map(e => JSON.stringify([e.type, e.canonical || e.name || e]))),

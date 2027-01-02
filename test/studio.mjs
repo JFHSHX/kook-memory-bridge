@@ -41,6 +41,14 @@ try {
   assert.ok(count > 0);
   await action('plus');
   assert.equal(await page.innerText('#scale'), '120%');
+  await navigate('models');
+  await action('model-plan');
+  await page.waitForSelector('dialog .details');
+  assert.match(await page.innerText('dialog'), /建议关注的主题/);
+  await page.keyboard.press('Escape');
+  await action('new-model');
+  assert.equal(await page.inputValue('#new-model [name=scope]'), '');
+  await page.keyboard.press('Escape');
   await navigate('recall');
   await page.fill('#ask textarea', 'KOOK 记忆库现在是 0.4.1 吗？');
   await page.click('#ask .primary');
@@ -56,6 +64,10 @@ try {
   await page.getByText(/DSH 模拟 · HTTP/).waitFor();
   await page.click('#ask .primary');
   await page.getByText(/本轮不重复注入/).waitFor();
+  await page.selectOption('#ask [name=mode]', 'devices');
+  await page.click('#ask .primary');
+  await page.getByText(/路径不存在不能证明文件被删除/).waitFor();
+  assert.match(await page.innerText('#answers'), /来源未知/);
   await page.selectOption('#ask [name=mode]', 'related');
   await page.click('#ask .primary');
   await page.locator('.trace summary').first().click();

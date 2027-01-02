@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createGzip } from 'node:zlib';
 import { diag } from './core.js';
+import { clientDevice, decodeDevice } from './devices.js';
 import { runtime, version } from './identity.js';
 import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
@@ -139,6 +140,7 @@ export function createHttpServer({ tools, workspace, authToken = '', readToken =
         query: url.searchParams.get('query') || undefined, bank: url.searchParams.get('bank') || 'default',
         limit: Number(url.searchParams.get('limit') || 10), tags: url.searchParams.getAll('tag'),
         relevantOnly: url.searchParams.get('relevantOnly') === 'true',
+        deviceView: url.searchParams.get('deviceView') || 'here',
         view: url.searchParams.get('view') ?? undefined, asOf: url.searchParams.get('asOf') ?? undefined,
       }));
       if (req.method === 'GET' && url.pathname === '/v1/mental-models') return send(200, await execute('kook_mental_model', { action: 'list', bank: url.searchParams.get('bank') || 'default' }));
@@ -161,6 +163,9 @@ export function createHttpServer({ tools, workspace, authToken = '', readToken =
       let args = {};
       if (chunks.length) { try { args = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return send(400, { ok: false, error: 'invalid JSON' }); } }
       if (!args || Array.isArray(args) || typeof args !== 'object') return send(400, { ok: false, error: 'JSON object required' });
+      if (req.headers['x-kook-client'] === 'coordinated') {
+        args[clientDevice] = decodeDevice(req.headers['x-kook-device']);
+      }
       if (pageRequest) {
         if (allowed && (args.bank !== undefined && !allowed.includes(args.bank) ||
             url.searchParams.getAll('bank').some(b => !allowed.includes(b)))) return forbidden();

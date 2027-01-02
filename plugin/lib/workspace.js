@@ -4,6 +4,7 @@ import { assertBankId, resolveBankConfig } from './banks.js';
 import { withCachedHints } from './hint-cache.js';
 import { groupMentalModels, isMentalModelStale } from './mental-models.js';
 import { factStates, nextFactBoundary } from './fact-state.js';
+import { deviceRows, provenance } from './devices.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createLLMClient } from './llm.js';
@@ -236,7 +237,7 @@ export function workspaceSnapshot(workspace, requestedBank, options = {}, allowe
     const row = byId.get(id);
     if (!row) return { ok: false, error: '未找到记忆，请刷新索引视图。' };
     const revision = recordRevision(original.get(id));
-    const memory = { ...projectMemory(row, states.get(id)), revision };
+    const memory = { ...projectMemory(row, states.get(id)), revision, device: provenance(row) };
     if (!readOnly && states.get(id) === 'unverified') {
       memory.evidenceCandidates = candidates(row, records, states, original);
       memory.dismissed = row.payload?.dismissedEvidence?.length || 0;
@@ -246,7 +247,7 @@ export function workspaceSnapshot(workspace, requestedBank, options = {}, allowe
     }
     return { ok: true, memory };
   }
-  const active = records.filter((r) => !states.has(String(r.id)));
+  const active = deviceRows(records.filter((r) => !states.has(String(r.id))));
   const facts = records.filter((r) => r.kind === 'memory');
   const quality = {
     facts: facts.length,
