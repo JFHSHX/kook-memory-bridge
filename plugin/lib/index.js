@@ -10,6 +10,7 @@ import { evidenceSchema, updateEvidence, detach } from './evidence.js';
 import { createBankTool } from './bank-tool.js';
 import { searchKookMemory, searchableEntries, warmKookMemoryVectors } from './search.js';
 import { injectionOptions, selectInjectionResults, evidenceExcerpt } from './injection-quality.js';
+import { codexStatus } from './codex-config.js';
 import { retainDocument } from './retain.js';
 import { createAdvancedTools } from './advanced-tools.js';
 import { createPageTools } from './pages.js';
@@ -227,6 +228,7 @@ function buildTools(config = {}, options = {}) {
       const device = deviceIdentity(cfg, dir);
       return {
         ok: true, runtime, version, localOnly,
+        codexAutoSave: localOnly ? codexStatus(dir, cfg) : undefined,
         device: { label: device.name || (device.id && '设备-' + device.id.slice(0, 6)), initialized: !!device.id },
         bot: localOnly ? undefined : me?.username || me?.id || 'unknown',
         channelId,
@@ -283,7 +285,7 @@ function buildTools(config = {}, options = {}) {
       const allowed = Object.fromEntries(Object.entries(args).filter(([field]) => Object.hasOwn(retain.parameters.properties, field)));
       const result = await retainDocument(cfg, dir, { ...allowed, text: raw, [clientDevice]: args[clientDevice] });
       diag(dir, 'retain_document', { documentId: result.documentId, count: result.count, mode: result.actualMode });
-      notifyAutoConsolidation(config, result.count, result.bank);
+      if (allowed.metadata?.capture !== 'codex-turn-v1') notifyAutoConsolidation(config, result.count, result.bank);
       return result;
     },
   };

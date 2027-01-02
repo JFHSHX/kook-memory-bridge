@@ -7,6 +7,10 @@ device.id
 **/retrieval-hints.json
 **/config.json
 **/state.json
+**/codex.lock/
+**/codex-outbox/
+**/codex-queue.key
+**/codex-events.json*
 **/retain.lock/
 **/index.lock/
 **/message-*.lock/

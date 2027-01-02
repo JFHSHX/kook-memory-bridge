@@ -1,8 +1,8 @@
-# 0.7.0-dev.4 交接与试用
+# 0.7.0-dev.5 交接与试用
 
 本开发构建基于 `v0.5.4` 的 `555df15`。把集中写入、同步保护、离线评测、观察核实和控制台优化放在同一分支，便于整体验证。未创建中间版本的发布标签。
 
-从 `0.7.0-dev.1` 到 `dev.3` 的任一版本升级可沿用原配置、密钥和索引。先升级集中服务，再升级每台设备上的 MCP 和 CLI。`dev.2` 及更早进程没有设备过滤。`dev.3` 及更早版本不认识自动摘录的使用范围，可能直接注入或用 LLM 覆盖它。建议升级所有读取端和调度器后再启用主题维护。升级不要求重建频道、回填关键词或开启向量。回退时恢复旧代码并重启对应客户端进程。
+从 `0.7.0-dev.1` 到 `dev.4` 的任一版本升级可沿用原配置、密钥和索引。先升级集中服务，再升级每台设备上的 MCP 和 CLI。`dev.2` 及更早进程没有设备过滤。`dev.3` 及更早版本不认识自动摘录的使用范围，可能直接注入或用 LLM 覆盖它。建议升级所有读取端和调度器后再启用主题维护。升级不要求重建频道、回填关键词或开启向量。回退时恢复旧代码并重启对应客户端进程。
 
 ## 先验证运行版本
 
@@ -11,6 +11,36 @@
 `plugin/lib/identity.js` 将涉及运行版本的提问分流到本进程。历史、客户端、其他项目和仅询问发布版的提问继续走普通检索。混合提问的 `releaseVerified: false` 表示尚未核对 GitHub。版本识别是启发式规则，客户端最终如何组织回答由客户端决定。
 
 可先运行 `npm run demo`，在临时频道体验下列操作。使用真实频道前应保留原配置、原密钥及本地数据目录的独立副本。
+
+## Codex 自动保存
+
+### 开启与停用
+
+该功能默认关闭。DSH 的 `autoCapture` 与 Codex 独立。每台电脑都要使用自己的 Codex 用户配置和设备标识。已在 Codex CLI 0.180.0 验证 [官方完成通知](https://developers.openai.com/codex/config-advanced/#notifications)。没有验证其他客户端是否发送相同的通知。
+
+**先评估隐私范围**。用户级 `notify` 对该配置下的所有项目生效。Codex 会将本轮输入、最终回答、工作目录等作为一个 JSON 命令行参数传给本机程序。在程序启动的短时间内，能查看进程参数的用户或审计工具可能读到原文。超长消息还可能超过操作系统的参数长度上限。共享系统、敏感项目可使用独立且未安装通知的 `CODEX_HOME`。单轮说“这轮不要保存”只阻止入库，通知仍会在本机传递。规则可能误判或漏判。
+
+1. 选定固定的安装路径，保留原来的数据目录、密钥、频道和索引。安装需要已配置的直连 KOOK，或同时设置集中服务地址及令牌。集中服务需先升级到支持 `codexAutoSave` 的版本。通知进程独立启动，无法使用只填在 MCP 子进程环境里的凭据。建议用现有私有 `config.json`。
+2. 在仓库根目录执行下列命令。将第一行替换为本机 MCP 已使用的数据目录。不要从另一台电脑照抄路径或复制设备标识。
+
+```sh
+export KOOK_MEMORY_HOME="/已有数据目录"
+node cli.js codex install
+node cli.js codex status
+```
+
+3. 完全退出并重新启动 Codex CLI。安装器在 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）顶部注册 Node、通知脚本和数据目录的绝对路径。检测到已有其他 `notify`、修改过的管理块或符号链接会停止，保留原文件。移动目录或更换 Node 路径前用原安装执行 `node cli.js codex uninstall`，再从新路径安装。
+4. 完成一个实际开发任务，检查 `node cli.js codex status`、`kook_status({"localOnly":true})` 或管理端的“记忆库设置”。`installed` 说明配置已写入。`lastTurn` 说明通知已经到达，`lastSavedAt` 记录最近一次成功新增。Studio 反映运行服务的那台电脑。搜索 `#codex` 核对记录及设备来源。
+5. 在数据目录的 `config.json` 设置 `"codexAutoSave": false` 暂停处理和启动同步。只关闭启动同步可用 `"codexAutoSync": false`。要彻底停止传参，请运行 `node cli.js codex uninstall` 后重启 Codex。卸载会保留历史记录和待发送队列，重新启用后可继续重试。
+
+### 保存边界与排障
+
+- 只处理 `agent-turn-complete` 的最后一条助手回答。输入用于拒存、敏感内容筛选和去掉重复原句。不会读取会话文件，也不会回填旧对话。只抽取已完成的改动、决策和相邻的验证结果，最多三句、380 个 UTF-16 代码单元。简单确认、重启、计划、代码块、疑似凭据或注入文本通常会跳过。记录代表助手给出的交接说明，重要事实仍需核实。
+- 写入当前 bank 的经验频道，未配置经验频道时走主频道。公开标签是 `#codex`、`#auto-capture`、`#exp`。摘要与来源设备在 KOOK 加密，在本地索引明文可读。本机安装、工作区、未推送状态等优先标记为设备相关。共享结论也保留来源。保存链路不调用 LLM、Embedding 或自动整合，不修改手动写入及其他后台任务的配置。
+- 启用后，同一安装和数据目录的 stdio MCP 每次初始化后后台预检一次。其他使用相同入口和用户配置的 MCP 客户端也会触发。复用现有增量策略，必要时全量核对。只合并新增记录，校验变更指纹并备份。发现删除、更正、解密异常或重复本地 ID 时保留原索引，先用 `node cli.js rebuild --dry-run` 完整核对。首次查询可能早于同步完成。集中客户端使用服务端索引。
+- `no-outcome`、`opt-out`、`sensitive` 分别表示没有匹配成果、用户拒存、隐私过滤。`duplicate` 代表同一范围的规范化摘要已存在，仅做精确去重。`queued` 或 `retry` 时检查连接和配置，再运行 `node cli.js codex sync`。直连重试前先拉取增量，避免回执丢失导致重复发送。多台直连设备的并发写入没有全局唯一保证。
+- 只把筛选后的摘要放进加密的 `codex-outbox/`，每轮最多处理 10 条，满 100 条停止接收新摘要。后续符合条件的回答、MCP 初始化和手动同步均可重试。集中客户端另有本地 `codex-queue.key`。不要删除、分享或跨机搬运队列及密钥。目标、设备或 bank 变化时不能代发。状态文件 `codex-events.json` 仅存时间、结果和数量。
+- `node cli.js codex preview` 从标准输入接收一份通知 JSON 并在终端打印筛选结果，不写库。只用模拟内容演练。运行 `node plugin/test/codex-auto.mjs` 验证模拟 KOOK 下的故障恢复。可选 `node test/codex-exec.mjs` 使用已安装的 Codex CLI、隔离配置和本机模拟模型及频道，验证真实完成事件。
 
 ## 跨设备工作
 
@@ -237,7 +267,7 @@ npm install --no-save --package-lock=false --ignore-scripts playwright@1.66.1
 npx --no-install playwright install chromium
 npm run test:studio
 npm run bench:studio -- --browser --rounds 30
-python3 scripts/archive.py --output dist --extract .verify --tag v0.7.0-dev.4
+python3 scripts/archive.py --output dist --extract .verify --tag v0.7.0-dev.5
 (cd dist && sha256sum -c *.sha256)
 (cd .verify/kook-memory-bridge && npm test && npm run test:studio)
 ```

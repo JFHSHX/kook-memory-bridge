@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 
 const USAGE = `用法:
+  node cli.js codex install|status|preview|sync|uninstall    Codex 任务摘要与启动同步
   node cli.js version | status [--local] | rebuild [--incremental] [--dry-run | --expected-preview ID] [--allow-empty]
   node cli.js recovery-list | recovery-verify <编号> | recovery-restore <编号> <新目录>
   node cli.js recovery-prune --days N [--apply]    清理到期的索引和单条备份，默认仅预览
@@ -38,6 +39,16 @@ async function main() {
     return;
   }
   const dataDir = process.env.KOOK_MEMORY_HOME || path.join(os.homedir(), '.dsh', 'kook-memory');
+  if (cmd === 'codex') {
+    if (rest.length !== 1) throw new Error('用法：node cli.js codex install|status|preview|sync|uninstall');
+    const { codexCommand } = await import('./plugin/lib/codex-autosave.js');
+    const { registeredDataDir } = await import('./plugin/lib/codex-config.js');
+    const target = process.env.KOOK_MEMORY_HOME || registeredDataDir() || dataDir;
+    const result = await codexCommand(path.resolve(target), rest[0]);
+    console.log(JSON.stringify(result, null, 2));
+    if (result.error || ['review', 'retry', 'configuration-error', 'disabled'].includes(result.status)) process.exitCode = 1;
+    return;
+  }
   const { __internals } = await import('./plugin/lib/index.js');
   if (cmd === 'mental' && rest[0] === 'audit') {
     const { legacyAudit } = await import('./standalone/legacy-audit.mjs');

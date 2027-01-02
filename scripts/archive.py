@@ -31,7 +31,7 @@ def build(output, tag, extract):
     digest_file = target.with_suffix('.zip.sha256')
     check(not target.exists() and not digest_file.exists(), 'Choose a new output directory')
     forbidden = re.compile(
-        r'(^|/)(\.env(\..*)?|node_modules|recovery|device\.id|studio-admin\.token|[^/]*\.private\.json|'
+        r'(^|/)(\.env(\..*)?|node_modules|recovery|codex-outbox|codex-events\.json|codex\.lock|device\.id|studio-admin\.token|[^/]*\.private\.json|'
         r'(index|diag)\.jsonl|(state|config|vectors|retrieval-hints|local-keywords)\.json|'
         r'[^/]*\.(kmb|pem|key|p12|zip))(/|$)', re.I)
     for name in git('ls-tree', '-r', '--name-only', '-z', commit).split('\0'):

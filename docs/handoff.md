@@ -1,5 +1,9 @@
 # 交接说明 / Handoff
 
+## 0.7.0-dev.5 开发分支
+
+[Codex 自动保存](reliability.md#codex-自动保存)需要每台设备单独启用。先看 `node cli.js codex status` 的最近通知与待发送数量，再检查服务端设备是否一致。无通知时核对实际安装路径、Codex 配置和重启情况。有待发送时先检查队列原属设备与目标库，避免反复手动写入。通知入口在 `plugin/bin/codex-notify.js`，筛选与重试分别在 `plugin/lib/codex-capture.js` 和 `plugin/lib/codex-autosave.js`。回退到旧版前先卸载通知。
+
 ## 0.7.0-dev.4 开发分支
 
 优先[全量核对频道](reliability.md#核对频道和历史来源)，检查主记录与正文能否拼全。有旧 Hindsight 页时按页码对照原始材料。缺号不能证明发生了删除。只有人工核实的来源清单才能写回关联。先在所有设备升级，再[预览和维护主题](reliability.md#共享主题维护)。默认不启动自动写入。自动摘录按共享证据变化更新，原有 LLM 调度不负责此类模型。

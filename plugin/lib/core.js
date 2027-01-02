@@ -30,7 +30,7 @@ function writeJson(file, value) {
   writePrivate(file, JSON.stringify(value, null, 2) + '\n');
 }
 
-function writePrivate(file, data) {
+export function writePrivate(file, data) {
   const temp = `${file}.${randomBytes(8).toString('hex')}.tmp`;
   try {
     fs.writeFileSync(temp, data, { mode: 0o600, flag: 'wx' });

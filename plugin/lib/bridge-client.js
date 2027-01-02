@@ -78,6 +78,11 @@ export function bridgeClient(config = {}) {
               return runtimeReply(question);
             if (def.name === 'kook_status' && args.localOnly === true)
               return { ...(await def.execute(args)), connection: 'client', remoteChecked: false };
+            if (def.name === 'kook_retain' && args.metadata?.capture === 'codex-turn-v1') {
+              const health = await request('/healthz');
+              if (!health.runtime?.capabilities?.includes('codexAutoSave'))
+                throw new Error('集中写入服务须先升级以支持 Codex 自动保存');
+            }
             if (strict) {
               if (!args.expectedRevision || !(args.id || args.msgId))
                 throw new Error('集中写入需要记录 ID 和 expectedRevision，请先召回');

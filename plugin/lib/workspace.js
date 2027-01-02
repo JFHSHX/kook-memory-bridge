@@ -1,3 +1,4 @@
+import { codexStatus } from './codex-config.js';
 import { runtime, version } from './identity.js';
 import { cacheExists, readMemory, readState, resolveChannel } from './core.js';
 import { assertBankId, resolveBankConfig } from './banks.js';
@@ -311,6 +312,7 @@ export function workspaceSnapshot(workspace, requestedBank, options = {}, allowe
       externalRerank: (cfg.rerankerProvider || 'none') !== 'none',
       limit: injectionOptions(cfg).limit,
       autoInject: cfg.autoInject !== false,
+      codex: readOnly || allowed || workspace.demo ? undefined : codexStatus(dir, cfg),
       profile: cfg.injectionIncludeProfile === true,
       dedup: cfg.retainDedup || 'off',
     },

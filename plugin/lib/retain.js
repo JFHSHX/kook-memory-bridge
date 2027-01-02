@@ -92,8 +92,9 @@ function savedParts(dir, parts, reuseComplete, pendingRequest) {
 const pendingFile = dir => path.join(dir, 'retain.pending');
 
 // 在 retain 锁内调用。历史核对失败时保留标记，避免尚未核对就再次发送。
-async function ensureRetainIndex(cfg, dir) {
+async function ensureRetainIndex(cfg, dir, codexCapture) {
   const pending = fs.existsSync(pendingFile(dir));
+  if (pending && codexCapture) throw new Error('另有未确认的写入，完成核对后再重试自动保存');
   if (pending || !cacheExists(dir)) await rebuildCache(cfg, dir);
   if (!pending) return;
   const request = fs.readFileSync(pendingFile(dir), 'utf8');
@@ -187,6 +188,11 @@ export async function deletePersistedUnit(cfg, dir, msgId) {
 }
 
 export async function retainDocument(cfg, dir, args = {}) {
+  const codexCapture = args.metadata?.capture === 'codex-turn-v1';
+  if (codexCapture) {
+    cfg = { ...cfg, embeddingProvider: 'none', retainDedup: 'block' };
+    args = { ...args, mode: 'verbatim' };
+  }
   validateState(args.retrieval);
   if (args.retrieval?.stateKey && (args.factType === 'observation' || (args.mode && args.mode !== 'verbatim'))) {
     throw new Error('stateKey 只适用于原始事实，请用 verbatim 一次写入一条');
@@ -195,7 +201,7 @@ export async function retainDocument(cfg, dir, args = {}) {
   // 无效配置在任何请求前拒绝。只有重建与提交需要串行，模型抽取在锁外完成。
   const mode = resolveRetainDedupMode(cfg);
   resolveRetainDedupNearThreshold(cfg);
-  const coldRequest = !cacheExists(dir) ? await withRetainLock(dir, () => ensureRetainIndex(cfg, dir)) : undefined;
+  const coldRequest = !cacheExists(dir) ? await withRetainLock(dir, () => ensureRetainIndex(cfg, dir, codexCapture)) : undefined;
   // 保留字段只允许由当前写入流程生成。
   const metadata = { ...args.metadata };
   stampDevice(metadata, args[clientDevice] || deviceIdentity(cfg, dir, true), args.deviceScope, args.text);
@@ -205,7 +211,7 @@ export async function retainDocument(cfg, dir, args = {}) {
   args = { ...args, metadata };
   const batch = await prepareRetain(cfg, dir, args, mode);
   return withRetainLock(dir, async () => {
-    batch.pendingRequest = (await ensureRetainIndex(cfg, dir)) ?? coldRequest;
+    batch.pendingRequest = (await ensureRetainIndex(cfg, dir, codexCapture)) ?? coldRequest;
     return commitRetain(cfg, dir, args, batch);
   });
 }
