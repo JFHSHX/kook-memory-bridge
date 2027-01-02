@@ -51,6 +51,7 @@ async function withDirectoryLock(dir, filename, task, timeoutMs = 120000) {
 
 // A retain request may acquire the shorter commit lock, never the reverse.
 export const withRetainLock = (dir, task, timeout) => withDirectoryLock(dir, 'retain.lock', task, timeout);
+export const withDshScanLock = (dir, task) => withDirectoryLock(dir, 'dsh-scan.lock', task);
 export const withCodexLock = (dir, task) => withDirectoryLock(dir, 'codex.lock', task);
 export const withIndexLock = (dir, task) => withDirectoryLock(dir, 'index.lock', task);
 

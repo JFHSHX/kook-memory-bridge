@@ -548,6 +548,24 @@ export async function rebuildCache(cfg, dir, { pageSize = 50, maxPages = 200, dr
   });
 }
 
+// Background checks may only accept new rows. Never overwrite divergent local evidence.
+export async function pullAdditions(cfg, dir) {
+  const preview = await rebuildCache(cfg, dir, { dryRun: true, incremental: true });
+  const diff = preview.diff;
+  if (
+    !preview.ok ||
+    !preview.previewId ||
+    !diff ||
+    diff.localOnly.count ||
+    diff.updated.count ||
+    diff.duplicateLocalIds
+  )
+    return { status: 'review', added: 0 };
+  if (!diff.added.count && cacheExists(dir)) return { status: 'current', added: 0 };
+  await rebuildCache(cfg, dir, { expectedPreview: preview.previewId, incremental: true });
+  return { status: 'synced', added: diff.added.count };
+}
+
 export function saveRecovery(dir, key, type, data) {
   const id = type + '-' + Date.now() + '-' + randomBytes(6).toString('hex');
   const folder = path.join(dir, 'recovery');

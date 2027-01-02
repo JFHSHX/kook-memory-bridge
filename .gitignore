@@ -7,6 +7,12 @@ device.id
 **/retrieval-hints.json
 **/config.json
 **/state.json
+**/dsh-scan.lock/
+**/dsh-outbox/
+**/dsh-events.json*
+**/dsh-watch-state.json*
+**/dsh.pause*
+**/autosave.pending*
 **/codex.lock/
 **/codex-outbox/
 **/codex-queue.key

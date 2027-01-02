@@ -1,8 +1,8 @@
-# 0.7.0-dev.5 交接与试用
+# 0.7.0-dev.6 交接与试用
 
 本开发构建基于 `v0.5.4` 的 `555df15`。把集中写入、同步保护、离线评测、观察核实和控制台优化放在同一分支，便于整体验证。未创建中间版本的发布标签。
 
-从 `0.7.0-dev.1` 到 `dev.4` 的任一版本升级可沿用原配置、密钥和索引。先升级集中服务，再升级每台设备上的 MCP 和 CLI。`dev.2` 及更早进程没有设备过滤。`dev.3` 及更早版本不认识自动摘录的使用范围，可能直接注入或用 LLM 覆盖它。建议升级所有读取端和调度器后再启用主题维护。升级不要求重建频道、回填关键词或开启向量。回退时恢复旧代码并重启对应客户端进程。
+从 `0.7.0-dev.1` 到 `dev.5` 的任一版本升级可沿用原配置、密钥和索引。先升级集中服务，再升级每台设备上的 MCP 和 CLI。`dev.2` 及更早进程没有设备过滤。`dev.3` 及更早版本不认识自动摘录的使用范围，可能直接注入或用 LLM 覆盖它。建议升级所有读取端和调度器后再启用主题维护。升级不要求重建频道、回填关键词或开启向量。回退时恢复旧代码并重启对应客户端进程。
 
 ## 先验证运行版本
 
@@ -11,6 +11,37 @@
 `plugin/lib/identity.js` 将涉及运行版本的提问分流到本进程。历史、客户端、其他项目和仅询问发布版的提问继续走普通检索。混合提问的 `releaseVerified: false` 表示尚未核对 GitHub。版本识别是启发式规则，客户端最终如何组织回答由客户端决定。
 
 可先运行 `npm run demo`，在临时频道体验下列操作。使用真实频道前应保留原配置、原密钥及本地数据目录的独立副本。
+
+## DSH 手机端自动保存
+
+适用于 DSH 通过 stdio MCP 接入记忆桥的场景。升级时先更新集中写入服务，再切换手机上的 MCP 入口。用 `kook_status({"localOnly":true})` 检查版本 `0.7.0-dev.6`、能力 `dshAutoSave` 和实际状态。设备标识保存在各自的状态目录，换机时不要复制。
+
+### 选择范围与启动
+
+1. 监视器会读取指定目录下所有工作区的 `<会话>/session.v4.jsonl.zstd` 和 `<工作区>/<会话>/session.v4.jsonl.zstd`。默认目录是 `KOOK_MEMORY_HOME` 的同级 `sessions`。可通过 MCP 进程的 `KOOK_DSH_SESSIONS_HOME` 指定专用目录。只选择允许读取的会话，其他格式暂不支持。
+2. 在原有私有 `config.json` 中添加 `"dshAutoSave": true`，保留所有原有连接配置。原插件的 `autoCapture` 单独开启不会启动监视器。显式设为 `false` 也会禁止扫描。仅用 MCP 可省略 `autoCapture`，避免同时启用原插件的 LLM 会话抽取。进程环境 `KOOK_DSH_AUTOSAVE=0` 会关闭 DSH 保存。
+3. 优先使用内置 Zstd 的 Node.js。Node 20 可用 `/usr/bin/zstd`，或通过 `KOOK_DSH_ZSTD_PATH` 指定可信的可执行文件绝对路径。缺少解码器时扫描会返回 `zstd-unavailable`；找不到会话目录时返回 `sessions-unavailable`。这两种情况都不会推进扫描进度。
+4. 重启 DSH 的 MCP 连接。仅客户端名为 `dsh-mcp-client`、`dsh-go`、`dsh` 时自动启动。客户端名称只用于选择入口。未识别的客户端可用 CLI 手动扫描。默认每轮结束后等 60 秒，`KOOK_DSH_WATCH_INTERVAL_MS` 可设置 1000 到 2147483647 毫秒。
+5. 首次启用、切换会话根目录、更换同路径会话或从旧开发分支迁移时会记录已有进度。先确认成功扫描过一次，再开始新任务。随后两次扫描之间创建并完成的短会话也会处理。只处理已完成回合的成果摘要，过滤指令注入、疑似敏感信息和明确拒存的对话。筛选有误判风险。日期与 `#dsh`、`#auto-capture`、`#exp` 公开，正文和设备信息在 KOOK 加密，本地索引含明文。
+
+### 检查、暂停与恢复
+
+在项目根目录运行，CLI 与 MCP 需要相同的数据目录、会话目录及设备环境。
+
+| 命令 | 用途 |
+| --- | --- |
+| `node cli.js dsh status` | 查看是否启用、最近扫描、最后写入与 DSH 待发数量。已配置并不保证后台连接正在运行。 |
+| `node cli.js dsh scan` | 主动扫描一次，可能产生真实写入。文件未变化时跳过解压。 |
+| `node cli.js dsh pause` | 开始私密工作前执行并等待返回。停止读取与新投递，保留暂停前的加密队列。 |
+| `node cli.js dsh resume` | 私密工作结束后执行。先记录当前进度再恢复，跳过暂停期间的输入及跨越恢复点的旧任务。 |
+| `node cli.js dsh sync` | 直连时先核对新记录，再重试 DSH 待发项。无须安装 Codex。 |
+| `node cli.js dsh preview` | 从标准输入接收模拟的 `{"inputMessages":["继续"],"answer":"已完成示例项目的回归验证。"}`，只在本地预览。 |
+
+单轮可说“这轮不要保存”。需要排除整个时段请用 `pause` 和 `resume`。监视器只能观察轮询时的配置，离线时或两轮之间手工关掉又打开配置，无法可靠识别暂停区间。已交给网络的请求无法撤回。
+
+- 定时扫描也会重试 DSH 队列。每个来源有自己的队列和开关，匹配本机、目标和密钥的旧 DSH 队列项会自动迁移。切勿上传 `dsh-outbox/`、`dsh-watch-state.json`、`dsh-events.json` 和本地密钥。升级前如有积压，请先停掉旧监视进程。
+- `configuration-error`、`queue-full`、`review` 或 `session-unreadable` 需要核对配置、待发数量、索引或原会话。保留原文件，恢复后再次扫描。单文件压缩前后均以 64 MiB 为上限。损坏或正在写入的帧会留待重试。
+- 两个来源都使用本地规则、精确去重和设备范围。自动保存不会额外调用 Embedding、LLM 或触发自动整合。多台直连设备之间没有全局唯一保证。
 
 ## Codex 自动保存
 
@@ -267,7 +298,7 @@ npm install --no-save --package-lock=false --ignore-scripts playwright@1.66.1
 npx --no-install playwright install chromium
 npm run test:studio
 npm run bench:studio -- --browser --rounds 30
-python3 scripts/archive.py --output dist --extract .verify --tag v0.7.0-dev.5
+python3 scripts/archive.py --output dist --extract .verify --tag v0.7.0-dev.6
 (cd dist && sha256sum -c *.sha256)
 (cd .verify/kook-memory-bridge && npm test && npm run test:studio)
 ```

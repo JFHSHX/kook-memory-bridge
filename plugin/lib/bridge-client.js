@@ -1,4 +1,5 @@
 // Optional MCP / CLI client. Only the single HTTP writer needs KOOK credentials.
+import { captureSource } from './capture-profiles.js';
 import { runtimeQuestion, runtimeReply } from './identity.js';
 import { deviceIdentity } from './devices.js';
 const guarded = new Set(['kook_edit', 'kook_forget']);
@@ -78,10 +79,11 @@ export function bridgeClient(config = {}) {
               return runtimeReply(question);
             if (def.name === 'kook_status' && args.localOnly === true)
               return { ...(await def.execute(args)), connection: 'client', remoteChecked: false };
-            if (def.name === 'kook_retain' && args.metadata?.capture === 'codex-turn-v1') {
+            const source = def.name === 'kook_retain' && captureSource(args.metadata);
+            if (source) {
               const health = await request('/healthz');
-              if (!health.runtime?.capabilities?.includes('codexAutoSave'))
-                throw new Error('集中写入服务须先升级以支持 Codex 自动保存');
+              if (!health.runtime?.capabilities?.includes(source + 'AutoSave'))
+                throw new Error('集中写入服务须先升级以支持 ' + source + ' 自动保存');
             }
             if (strict) {
               if (!args.expectedRevision || !(args.id || args.msgId))

@@ -4,6 +4,10 @@
 
 KOOK 加密长期记忆引擎，参考 [Hindsight](https://github.com/hindsightai/hindsight) 的检索与证据筛选。**KOOK 保存加密记忆，本地索引和向量可以重建**。日期和公开标签以明文展示，正文、私有标签与检索提示使用 AES-256-GCM。
 
+## DSH 手机端自动保存
+
+使用 DSH 的 MCP 接入时，可在已有 KOOK 数据目录的私有 `config.json` 中添加 `"dshAutoSave": true`。仅开启原有 `autoCapture` 不会启动会话扫描。先看[会话目录、暂停和故障恢复](docs/reliability.md#dsh-手机端自动保存)，确认扫描范围后再启用。控制台的“记忆库设置”可分开查看 DSH 和 Codex 的状态。
+
 ## Codex 自动保存
 
 每台电脑单独启用。在固定的安装目录运行 `KOOK_MEMORY_HOME="/已有数据目录" node cli.js codex install`，重启 Codex CLI 后用 `node cli.js codex status` 检查。先阅读[通知隐私、筛选规则和撤销步骤](docs/reliability.md#codex-自动保存)。该开关覆盖这个 Codex 用户配置下的所有项目。KOOK 只接收筛选后的加密成果摘要，原始通知会短暂出现在本机进程参数中。
@@ -14,7 +18,7 @@ KOOK 加密长期记忆引擎，参考 [Hindsight](https://github.com/hindsighta
 
 在当前 MCP 会话调用 `kook_status({"localOnly":true})` 查看实际进程的 `version`、索引分类和注入上限。运行 `node cli.js version` 查看该目录的代码版本。两者不同请核对 MCP 的启动路径并重启对应进程。历史发布记录只能说明当时发布过什么。
 
-当前分支为 **0.7.0-dev.5 开发构建**。先读[运行、恢复与升级说明](docs/reliability.md)。多端可将 MCP 与 CLI 指向同一写入服务。已有只读令牌默认仍能查看所有库，分享前请先限定授权范围。旧版本资料见 [v0.5.4 升级与验收](docs/runtime-and-evidence.md)。
+当前分支为 **0.7.0-dev.6 开发构建**。先读[运行、恢复与升级说明](docs/reliability.md)。多端可将 MCP 与 CLI 指向同一写入服务。已有只读令牌默认仍能查看所有库，分享前请先限定授权范围。旧版本资料见 [v0.5.4 升级与验收](docs/runtime-and-evidence.md)。
 
 在「数据同步」预检各频道，或用 `node cli.js mental audit default` 检查历史 Hindsight 页面和分块。用 `node cli.js mental maintain default` 预览按公开主题整理的共享事实。预览不会写入。详见[频道核对](docs/reliability.md#核对频道和历史来源)和[主题维护](docs/reliability.md#共享主题维护)。多机使用请先升级所有读取端和调度器，再启用自动写入。
 

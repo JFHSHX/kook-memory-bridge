@@ -60,11 +60,12 @@ export function configureNotify(dir, install) {
   return true;
 }
 
-export const outbox = (dir) => path.join(dir, 'codex-outbox');
+export const outbox = (dir, profile = 'codex') =>
+  path.join(dir, profile === 'dsh' ? 'dsh-outbox' : 'codex-outbox');
 export const eventFile = (dir) => path.join(dir, 'codex-events.json');
-export function pendingFiles(dir) {
+export function pendingFiles(dir, profile = 'codex') {
   try {
-    return fs.readdirSync(outbox(dir)).filter((f) => /^[a-f0-9]{64}\.kmb$/.test(f));
+    return fs.readdirSync(outbox(dir, profile)).filter((f) => /^[a-f0-9]{64}\.kmb$/.test(f));
   } catch (err) {
     if (err.code === 'ENOENT') return [];
     throw err;

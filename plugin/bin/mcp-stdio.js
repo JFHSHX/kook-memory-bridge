@@ -8,6 +8,7 @@ import { syncCodex } from '../lib/codex-autosave.js';
 import { startDshWatcher } from '../lib/dsh-watch.js';
 
 let started = false;
+let dshClient = false;
 const tools = __internals.buildClientTools({});
 const handle = createMcpHandler(tools);
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -22,12 +23,15 @@ rl.on('line', line => {
       return;
     }
     const response = await handle(message);
+    if (!started && message?.method === 'initialize') {
+      dshClient = ['dsh-mcp-client', 'dsh-go', 'dsh'].includes(message.params?.clientInfo?.name);
+    }
     if (!started && message?.method === 'notifications/initialized') {
       started = true;
-      void syncCodex(resolveDataDir(), { startup: true }).catch(() => {
+      if (!dshClient) void syncCodex(resolveDataDir(), { startup: true }).catch(() => {
         process.stderr.write('Codex 启动同步未完成，请检查 codex status\n');
       });
-      void startDshWatcher(resolveDataDir()).catch(() => {
+      if (dshClient) void startDshWatcher(resolveDataDir()).catch(() => {
         process.stderr.write('DSH 自动保存监视启动失败，请检查 dsh status\n');
       });
     }

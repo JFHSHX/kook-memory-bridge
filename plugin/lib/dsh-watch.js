@@ -1,112 +1,202 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { handleDsh } from './dsh-autosave.js';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { handleDsh, syncDsh } from './dsh-autosave.js';
 import { collectTurns, turnEvent } from './dsh-capture.js';
-import { dshEnabled, watchStateFile } from './dsh-config.js';
+import { decoder, dshEnabled, pauseFile, sessionsRoot, watchProblem, watchStateFile } from './dsh-config.js';
+import { withDshScanLock } from './retain-lock.js';
 import { diag, loadConfig, readJson, writePrivate } from './core.js';
 
-// DSH 没有 Codex 那样的 notify 钩子，用会话存储监视器代替触发源：
-// 扫描数据目录同级的 sessions/（可用 KOOK_DSH_SESSIONS_HOME 覆盖）下的
-// session.v4.jsonl.zstd，把 completed 回合喂给与 Codex 版相同的捕获管线。
-// 首次见到某个会话文件时锚定到当前 seq，永不补抓历史。
-const ACTIVE_WINDOW_MS = 30 * 60 * 1000;
-let running = false;
+export { sessionsRoot };
+const hash = (text) => createHash('sha256').update(text).digest('hex');
+const stamp = (s) => [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join(':');
+const config = (dir) => loadConfig({}, dir, { initialize: false });
+const limit = 64 * 1024 * 1024;
+const fileName = 'session.v4.jsonl.zstd';
+const terminal = new Set([
+  'saved',
+  'duplicate',
+  'queued',
+  'opt-out',
+  'sensitive',
+  'unsupported',
+  'no-outcome',
+]);
 
-export function sessionsRoot(dir) {
-  return path.resolve(process.env.KOOK_DSH_SESSIONS_HOME || path.resolve(dir, '..', 'sessions'));
-}
-
+// Enumerate the two DSH layouts. Never follow a workspace or session symlink outside the configured root.
 function sessionFiles(root) {
   const files = [];
-  const push = (key, file) => {
-    try {
-      const stat = fs.statSync(file);
-      if (stat.isFile()) files.push({ key, file, mtimeMs: stat.mtimeMs });
-    } catch { /* 不可读的会话跳过 */ }
-  };
-  let slugs = [];
-  try { slugs = fs.readdirSync(root); } catch { return files; }
-  for (const slug of slugs) {
-    push(slug, path.join(root, slug, 'session.v4.jsonl.zstd'));
-    let dirs = [];
-    try { dirs = fs.readdirSync(path.join(root, slug)); } catch { continue; }
-    for (const name of dirs) push(slug + '/' + name, path.join(root, slug, name, 'session.v4.jsonl.zstd'));
+  function visit(base, depth) {
+    for (const item of fs.readdirSync(base, { withFileTypes: true })) {
+      const file = path.join(base, item.name);
+      if (item.isDirectory() && depth < 2) visit(file, depth + 1);
+      else if (depth && item.name === fileName && item.isFile())
+        files.push({ file, key: hash(path.relative(root, file)) });
+    }
   }
+  visit(root, 0);
   return files;
 }
 
-function decompressRecords(file) {
-  const text = zlib.zstdDecompressSync(fs.readFileSync(file)).toString('utf8');
-  const records = [];
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    try { records.push(JSON.parse(line)); } catch { /* 坏行跳过 */ }
+function recordsAt(file, stat) {
+  if (stat.size > limit) throw new Error('session-too-large');
+  const input = fs.readFileSync(file);
+  const tool = decoder();
+  let bytes;
+  if (tool === 'native') {
+    // Node 22 can return only the first concatenated frame. Later runtimes
+    // may consume all valid frames in one call and leave trailing junk.
+    const chunks = [];
+    let offset = 0,
+      total = 0;
+    while (offset < input.length) {
+      if (total >= limit) throw new Error('session-too-large');
+      const { buffer, engine } = zlib.zstdDecompressSync(input.subarray(offset), {
+        maxOutputLength: limit - total,
+        info: true,
+      });
+      const count = engine.bytesWritten;
+      if (!Number.isSafeInteger(count) || count < 1 || count > input.length - offset || !buffer.length)
+        throw new Error('partial-frame');
+      // Multi-frame logs may have thousands of tiny outputs backed by full-size zlib slabs.
+      chunks.push(count === input.length ? buffer : Buffer.from(buffer));
+      total += buffer.length;
+      offset += count;
+    }
+    bytes = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+  } else {
+    const result = spawnSync(tool, ['-q', '-d', '-c'], { input, timeout: 15000, maxBuffer: limit });
+    if (result.status !== 0 || result.error) throw new Error('decompress-failed');
+    bytes = result.stdout;
   }
-  return records;
+  // A half-written frame or invalid JSON must be retried, never silently dropped.
+  if (stamp(fs.statSync(file)) !== stamp(stat)) throw new Error('changed-during-scan');
+  const rows = new TextDecoder('utf-8', { fatal: true })
+    .decode(bytes)
+    .split('\n')
+    .filter((s) => s.trim())
+    .map((s) => JSON.parse(s));
+  if (!rows.length || rows.some((r) => !r || typeof r !== 'object')) throw new Error('invalid-session');
+  for (const row of rows) {
+    if (typeof row.seq === 'string' && /^\d+$/.test(row.seq)) row.seq = Number(row.seq);
+    if (
+      ['turn/start', 'turn/end', 'user/message', 'assistant/message'].includes(row.type) &&
+      (!Number.isSafeInteger(row.seq) || row.seq < 0)
+    )
+      throw new Error('invalid-sequence');
+  }
+  return rows;
 }
 
-function loadState(dir) {
-  const state = readJson(watchStateFile(dir));
-  return state && typeof state === 'object' && !Array.isArray(state) ? state : {};
+async function readSession(dir, entry, prior, baseline, stats) {
+  const stat = fs.lstatSync(entry.file);
+  if (!stat.isFile()) throw new Error('invalid-session');
+  const fingerprint = stamp(stat);
+  if (prior?.stamp === fingerprint && !baseline) return prior;
+  const records = recordsAt(entry.file, stat);
+  stats.scanned++;
+  const id = records.find((r) => r.type === 'session')?.data?.id;
+  const sid = id ? hash(String(id)) : undefined;
+  const seq = records.reduce((n, r) => (Number.isSafeInteger(r.seq) ? Math.max(n, r.seq) : n), -1);
+  const replaced = prior && (seq < prior.seq || (prior.sid && sid !== prior.sid));
+  // Baseline the *whole root* at opt-in/resume. A session created afterwards may already
+  // contain a completed first turn by the time the next poll begins.
+  if (baseline || prior?.anchor || replaced) return { sid, seq, floor: seq, stamp: fingerprint };
+  const next = { sid, seq: prior?.seq ?? -1, floor: prior?.floor ?? -1 };
+  const { turns, endSequences, watermark } = collectTurns(records, next.seq, next.floor);
+  for (const [i, turn] of turns.entries()) {
+    const result = await handleDsh(dir, turnEvent(turn));
+    // Only advance after an acknowledged write, durable enqueue or intentional filter.
+    if (!terminal.has(result.status)) {
+      stats.failed++;
+      stats.error = result.status;
+      return next;
+    }
+    next.seq = endSequences[i];
+    if (result.status === 'saved') stats.captured++;
+    else if (result.status === 'duplicate') stats.duplicates++;
+    else if (result.status === 'queued') stats.queued++;
+    else stats.filtered++;
+  }
+  return { ...next, seq: watermark, stamp: fingerprint };
 }
 
-export async function scanOnce(dir) {
-  const cfg = loadConfig({}, dir, { initialize: false });
-  if (!dshEnabled(cfg)) return { ok: true, status: 'disabled' };
+function saveState(dir, state) {
+  writePrivate(watchStateFile(dir), JSON.stringify(state) + '\n');
+}
+
+async function scanLocked(dir, { resume = false } = {}) {
+  const cfg = config(dir);
+  const previous = readJson(watchStateFile(dir)) || {};
+  if (!dshEnabled(cfg, resume ? undefined : dir)) {
+    if (previous.rootKey && !previous.reset) saveState(dir, { ...previous, reset: true });
+    return { ok: true, status: 'disabled' };
+  }
   const root = sessionsRoot(dir);
-  const state = loadState(dir);
-  const sessions = { ...(state.sessions || {}) };
-  const lastScanMs = Date.parse(state.lastScanAt || '') || 0;
-  const nowMs = Date.now();
-  let scanned = 0,
-    captured = 0,
-    skipped = 0;
-  for (const entry of sessionFiles(root)) {
-    const known = Number.isInteger(sessions[entry.key]);
-    // 只处理上次扫描后有改动或近期活跃的文件；冷文件不反复解压。
-    const fresh = entry.mtimeMs >= lastScanMs - 5000 || nowMs - entry.mtimeMs <= ACTIVE_WINDOW_MS;
-    if (!fresh) continue;
-    let records;
-    try { records = decompressRecords(entry.file); } catch { skipped++; continue; }
-    scanned++;
-    let maxSeq = -1;
-    for (const record of records) {
-      const seq = Number(record?.seq);
-      if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
-    }
-    if (maxSeq < 0) continue;
-    if (!known || maxSeq < sessions[entry.key]) {
-      // 首次见到（或文件被重写、seq 回退）：锚定当前位置，不补抓历史。
-      sessions[entry.key] = maxSeq;
-      continue;
-    }
-    const { turns, watermark } = collectTurns(records, sessions[entry.key]);
-    if (watermark > sessions[entry.key]) sessions[entry.key] = watermark;
-    for (const turn of turns) {
-      const result = await handleDsh(dir, turnEvent(turn));
-      if (result?.status === 'saved' || result?.status === 'duplicate') captured++;
+  const problem = watchProblem(dir);
+  if (problem) return { ok: false, error: problem, status: problem };
+  const rootKey = hash(fs.realpathSync(root));
+  const baseline = resume || previous.reset || previous.rootKey !== rootKey;
+  const sessions = baseline ? {} : { ...previous.sessions };
+  const stats = { scanned: 0, captured: 0, duplicates: 0, queued: 0, filtered: 0, failed: 0 };
+  const files = sessionFiles(root);
+  for (const entry of files) {
+    const old = sessions[entry.key];
+    try {
+      sessions[entry.key] = await readSession(dir, entry, old, baseline, stats);
+    } catch {
+      stats.failed++;
+      stats.error ||= 'session-unreadable';
+      if (baseline) sessions[entry.key] = { anchor: true };
     }
   }
-  try {
-    writePrivate(
-      watchStateFile(dir),
-      JSON.stringify({ ...state, sessions, root, lastScanAt: new Date(nowMs).toISOString() }) + '\n',
-    );
-  } catch { /* 状态写入失败不致命 */ }
-  diag(dir, 'dsh_scan', { scanned, captured, skipped, tracked: Object.keys(sessions).length });
-  return { ok: true, root, scanned, captured, skipped, tracked: Object.keys(sessions).length };
+  const lastScanAt = new Date().toISOString();
+  const status = stats.error || (stats.queued ? 'queued' : 'current');
+  saveState(dir, { rootKey, sessions, lastScanAt, status, failed: stats.failed });
+  const result = { ok: !stats.failed, status, ...stats, tracked: Object.keys(sessions).length };
+  diag(dir, 'dsh_scan', result);
+  return result;
 }
 
-// 长驻进程入口（MCP 服务器）：启动时立即扫一次，补上下线期间结束的回合，之后按间隔轮询。
-export async function startDshWatcher(dir, { intervalMs = Number(process.env.KOOK_DSH_WATCH_INTERVAL_MS || 60000) } = {}) {
-  if (running) return { started: false };
-  running = true;
+// Separate process-wide scan lock covers read → capture → checkpoint. Queue writes
+// serialize independently, so retries and other clients cannot race a state replacement.
+export function scanOnce(dir) {
+  return withDshScanLock(dir, async () => {
+    if (dshEnabled(config(dir), dir)) await syncDsh(dir, { pendingOnly: true });
+    return scanLocked(dir);
+  });
+}
+
+export function setPaused(dir, paused) {
+  if (paused) writePrivate(pauseFile(dir), 'paused\n');
+  return withDshScanLock(dir, async () => {
+    if (paused) return { ok: true, status: 'paused' };
+    if (!fs.existsSync(pauseFile(dir))) return { ok: true, status: 'unchanged' };
+    const result = await scanLocked(dir, { resume: true });
+    if (!result.ok || result.status === 'disabled') return result;
+    fs.unlinkSync(pauseFile(dir));
+    return { ...result, status: 'resumed' };
+  });
+}
+
+const running = new Set();
+export async function startDshWatcher(
+  dir,
+  { intervalMs = Number(process.env.KOOK_DSH_WATCH_INTERVAL_MS || 60000) } = {},
+) {
+  if (running.has(dir)) return { started: false };
+  if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000 || intervalMs > 2147483647) intervalMs = 60000;
+  running.add(dir);
   const tick = async () => {
-    try { await scanOnce(dir); } catch { /* 监视失败不致命 */ }
+    try {
+      await scanOnce(dir);
+    } catch {
+      diag(dir, 'dsh_scan', { ok: false, status: 'scan-failed' });
+    }
+    setTimeout(tick, intervalMs).unref();
   };
   await tick();
-  const timer = setInterval(() => { void tick(); }, intervalMs);
-  timer.unref?.();
   return { started: true, intervalMs };
 }

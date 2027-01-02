@@ -512,22 +512,39 @@ function settingsView({ data: d }) {
     ['固定画像', f.profile ? '开启' : '关闭'],
     ['去重模式', f.dedup],
   ];
+  const labels = {
+    'zstd-unavailable': '缺少 Zstd 解码器', 'sessions-unavailable': '会话目录不可用',
+    'session-unreadable': '会话暂不可读', unreadable: '读取失败', paused: '暂停',
+    synced: '已同步', current: '已是最新', coordinated: '集中服务', retry: '等待重试',
+    saved: '已保存', duplicate: '内容重复', 'no-outcome': '未发现任务成果', 'opt-out': '用户要求跳过',
+    sensitive: '隐私过滤', unsupported: '事件格式不支持', queued: '等待重试', 'queue-full': '队列已满',
+    review: '需核对索引', mismatch: '需核对原设备和目标库', 'configuration-error': '配置异常',
+  };
   if (f.codex) {
     const { error, conflict, enabled, installed, device, lastTurn, lastSync, lastSavedAt, pending } = f.codex;
     const state = error ? '读取失败' : conflict ? '通知配置冲突' : enabled ? '已配置' : installed ? '暂停' : '未安装';
     info.push(['Codex 自动保存', state]);
     if (installed || pending) {
-      const labels = {
-        synced: '已同步', current: '已是最新', coordinated: '集中服务', retry: '等待重试',
-        saved: '已保存', duplicate: '内容重复', 'no-outcome': '未发现任务成果', 'opt-out': '用户要求跳过',
-        sensitive: '隐私过滤', unsupported: '事件格式不支持', queued: '等待重试', 'queue-full': '队列已满',
-        review: '需核对索引', mismatch: '需核对原设备和目标库', 'configuration-error': '配置异常',
-      };
       info.push(['服务端设备', device || '未初始化'],
         ['最近一次通知', labels[lastTurn?.status] || '尚未收到'],
         ['上次同步', labels[lastSync?.status] || '暂无'],
         ['上次保存', lastSavedAt ? time(lastSavedAt, true) : '暂无'],
         ['本机待发送', pending + ' 条']);
+    }
+  }
+  if (f.dsh) {
+    const { enabled, configured, paused, error, watch, lastTurn, lastSync, lastSavedAt, pending } = f.dsh;
+    const state = labels[error] || (paused ? '暂停' : enabled ? '已配置' : configured ? '已禁用' : '未启用');
+    info.push(['DSH 自动保存', state]);
+    if (configured || pending) {
+      info.push(
+        ['DSH 最近扫描', watch ? time(watch.lastScanAt, true) : '尚未扫描'],
+        ['DSH 扫描结果', watch ? (labels[watch.status] || '待检查') + ' · ' + watch.sessions + ' 个会话' : '暂无'],
+        ['DSH 最近一轮', labels[lastTurn?.status] || '暂无'],
+        ['DSH 上次同步', labels[lastSync?.status] || '暂无'],
+        ['DSH 上次保存', lastSavedAt ? time(lastSavedAt, true) : '暂无'],
+        ['DSH 待发送', pending + ' 条'],
+      );
     }
   }
   return `<section class="panel settings-panel">

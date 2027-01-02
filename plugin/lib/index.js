@@ -10,6 +10,7 @@ import { evidenceSchema, updateEvidence, detach } from './evidence.js';
 import { createBankTool } from './bank-tool.js';
 import { searchKookMemory, searchableEntries, warmKookMemoryVectors } from './search.js';
 import { injectionOptions, selectInjectionResults, evidenceExcerpt } from './injection-quality.js';
+import { captureSource } from './capture-profiles.js';
 import { codexStatus } from './codex-config.js';
 import { dshStatus } from './dsh-config.js';
 import { retainDocument } from './retain.js';
@@ -287,7 +288,7 @@ function buildTools(config = {}, options = {}) {
       const allowed = Object.fromEntries(Object.entries(args).filter(([field]) => Object.hasOwn(retain.parameters.properties, field)));
       const result = await retainDocument(cfg, dir, { ...allowed, text: raw, [clientDevice]: args[clientDevice] });
       diag(dir, 'retain_document', { documentId: result.documentId, count: result.count, mode: result.actualMode });
-      if (allowed.metadata?.capture !== 'codex-turn-v1') notifyAutoConsolidation(config, result.count, result.bank);
+      if (!captureSource(allowed.metadata)) notifyAutoConsolidation(config, result.count, result.bank);
       return result;
     },
   };

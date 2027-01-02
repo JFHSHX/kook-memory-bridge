@@ -1,5 +1,11 @@
 # 交接说明 / Handoff
 
+## 0.7.0-dev.6 开发分支
+
+[给手机端 DSH 的回信](reply-to-dsh-go.md)记录了检查起点。升级前请看[手机端配置和暂停步骤](reliability.md#dsh-手机端自动保存)。保留手机上的原数据目录、密钥、设备状态和队列。先停止旧监视进程，再升级集中服务与客户端。原先仅设置 `autoCapture` 的试用环境需明确开启 `dshAutoSave`。先检查首次扫描结果，再用新会话验证，避免把既有历史当作新任务。
+
+客户端提取逻辑分别在 `plugin/lib/dsh-capture.js` 和 `plugin/lib/codex-capture.js`。共用投递与去重保护见 `plugin/lib/autosave.js`、`capture-profiles.js` 和 `retain.js`。排查时分开查看两个来源的队列，切勿公开真实会话、队列、日志或设备标识。
+
 ## 0.7.0-dev.5 开发分支
 
 [Codex 自动保存](reliability.md#codex-自动保存)需要每台设备单独启用。先看 `node cli.js codex status` 的最近通知与待发送数量，再检查服务端设备是否一致。无通知时核对实际安装路径、Codex 配置和重启情况。有待发送时先检查队列原属设备与目标库，避免反复手动写入。通知入口在 `plugin/bin/codex-notify.js`，筛选与重试分别在 `plugin/lib/codex-capture.js` 和 `plugin/lib/codex-autosave.js`。回退到旧版前先卸载通知。

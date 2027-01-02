@@ -27,7 +27,8 @@ function textOf(message) {
 // 系统注入（审批、时间、技能目录等）不计入。aborted 回合不产出但照常推进水位。
 // 回合边界在全量记录数组里按 turn/start→turn/end 回查：DSH 的回合常跨多次轮询，
 // 用户输入与最终回答可能低于水位，回查保证长回合也能完整抽取。
-export function collectTurns(records, watermark = -1) {
+export function collectTurns(records, watermark = -1, floor = -1) {
+  const endSequences = [];
   const turns = [];
   let maxSeq = watermark;
   const seqOf = (record) => Number(record?.seq);
@@ -48,8 +49,14 @@ export function collectTurns(records, watermark = -1) {
     let boundaryIdx = -1;
     for (let i = endIdx - 1; i >= 0; i--) {
       const r = records[i];
-      if (r.type === 'turn/start' && r.data?.turn === turn) { startIdx = i; break; }
-      if (r.type === 'turn/end') { boundaryIdx = i; break; }
+      if (r.type === 'turn/start' && r.data?.turn === turn) {
+        startIdx = i;
+        break;
+      }
+      if (r.type === 'turn/end') {
+        boundaryIdx = i;
+        break;
+      }
     }
     let from;
     if (startIdx >= 0) from = startIdx + 1;
@@ -58,15 +65,20 @@ export function collectTurns(records, watermark = -1) {
       from = endIdx;
       for (let i = 0; i < endIdx; i++) {
         const s = seqOf(records[i]);
-        if (Number.isFinite(s) && s > watermark) { from = i; break; }
+        if (Number.isFinite(s) && s > watermark) {
+          from = i;
+          break;
+        }
       }
     }
+    let startedBeforeOptIn = false;
     const inputMessages = [];
     let answer = '';
     for (let i = from; i < endIdx; i++) {
       const r = records[i];
       const data = r.data || {};
       if (r.type === 'user/message' && data.source?.kind === 'user') {
+        if (!Number.isFinite(seqOf(r)) || seqOf(r) <= floor) startedBeforeOptIn = true;
         const text = textOf(data.message || data);
         if (text.trim()) inputMessages.push(text);
       } else if (r.type === 'assistant/message' && data.turn === turn) {
@@ -74,7 +86,10 @@ export function collectTurns(records, watermark = -1) {
         if (text.trim()) answer = text;
       }
     }
-    if (answer && inputMessages.length) turns.push({ turn, inputMessages, answer });
+    if (!startedBeforeOptIn && answer && inputMessages.length) {
+      turns.push({ turn, inputMessages, answer });
+      endSequences.push(seq);
+    }
   }
-  return { turns, watermark: maxSeq };
+  return { turns, endSequences, watermark: maxSeq };
 }
